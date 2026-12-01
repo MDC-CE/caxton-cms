@@ -1155,7 +1155,8 @@ export function PageErrorsModal(props: PageErrorsModalProps) {
               </span>
             )}
           </DialogTitle>
-          <DialogDescription data-testid="text-modal-description" className="flex items-center gap-1.5">
+          <DialogDescription asChild>
+            <div data-testid="text-modal-description" className="flex items-center gap-1.5 text-sm text-muted-foreground">
             {pageDiagnostics ? (
               <>
                 {isDraftNoPublic ? (
@@ -1224,6 +1225,7 @@ export function PageErrorsModal(props: PageErrorsModalProps) {
             ) : (
               "No diagnostics available"
             )}
+            </div>
           </DialogDescription>
         </DialogHeader>
         {!pageDiagnostics && error && (

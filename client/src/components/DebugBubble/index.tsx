@@ -191,6 +191,7 @@ export function DebugBubble() {
   const { i18n } = useTranslation();
   const { toast } = useToast();
   const [pathname, navigate] = useLocation();
+  const search = useSearch();
   const isMobile = useIsMobile();
 
   useEffect(() => {
@@ -2416,7 +2417,6 @@ export function DebugBubble() {
   // Fork bubble is always visible alongside the debug bubble — same show/hide rules.
   const showForkBubble = !shouldHide;
 
-  const search = useSearch();
   const activeVariant = new URLSearchParams(search).get("variant");
   const activeVariantLabel = activeVariant ? activeVariant.split("-").map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(" ") : null;
 
