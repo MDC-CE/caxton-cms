@@ -18,8 +18,10 @@ import LazyRender from "@/components/LazyRender";
 import MenuSlotPlaceholder from "@/components/editing/MenuSlotPlaceholder";
 import Staff404Recovery, { Staff404SwitchToEditHint } from "@/components/editing/Staff404Recovery";
 import { MenuVisualContextProvider } from "@/contexts/MenuVisualContext";
+import { PageChromeProvider } from "@/contexts/PageChromeContext";
 import { useMenuConfig } from "@/hooks/useMenuConfig";
 import { getMenuChromeHeights } from "@/lib/menuChrome";
+import { resolveNavbarBreadcrumbs, resolveNavbarCta } from "@/lib/navbarChrome";
 import { useEditModeOptional } from "@/contexts/EditModeContext";
 import { useEagerSectionsReady } from "@/hooks/useEagerSectionsReady";
 import { usePageVersionExposure } from "@/hooks/usePageVersionExposure";
@@ -205,54 +207,72 @@ export default function Page() {
     );
   }
 
-    return (
-    <div data-testid={`page-${slug}`} className="site-theme">
-      <MenuVisualContextProvider
-        value={{
-          sectionBackgroundOverlapsMenu,
-          topChromeHeightDesktop: topChromeHeights.totalHeightDesktop,
-          topChromeHeightMobile: topChromeHeights.totalHeightMobile,
-        }}
-      >
+  const blogHubChrome =
+    slug === "blog"
+      ? {
+          breadcrumbs: resolveNavbarBreadcrumbs({
+            contentType: "page",
+            slug: "blog",
+            locale,
+          }),
+          navbarCta: resolveNavbarCta({
+            contentType: "page",
+            slug: "blog",
+            locale,
+          }),
+        }
+      : null;
+
+  return (
+    <PageChromeProvider value={blogHubChrome}>
+      <div data-testid={`page-${slug}`} className="site-theme">
+        <MenuVisualContextProvider
+          value={{
+            sectionBackgroundOverlapsMenu,
+            topChromeHeightDesktop: topChromeHeights.totalHeightDesktop,
+            topChromeHeightMobile: topChromeHeights.totalHeightMobile,
+          }}
+        >
+          <div className="group relative">
+            {topMenuId && <Header menuConfig={topMenuConfig} isLoading={isTopMenuLoading} />}
+            <MenuSlotPlaceholder
+              position="top"
+              currentMenuId={topMenuId ?? null}
+              contentType="page"
+              slug={slug}
+              locale={locale}
+              onMenuChange={() => refetch()}
+            />
+          </div>
+          <SectionRenderer
+            sections={page.sections}
+            settings={page.settings}
+            contentType="page"
+            slug={slug}
+            locale={locale}
+            variant={forceVariant}
+            singleEntry={page.singleEntry}
+            meta={page.meta as Record<string, unknown> | undefined}
+            param={(page as { param?: Record<string, unknown> }).param}
+            funnel={(page as Record<string, unknown>).funnel}
+          />
+        </MenuVisualContextProvider>
         <div className="group relative">
-          {topMenuId && <Header menuConfig={topMenuConfig} isLoading={isTopMenuLoading} />}
+          {bottomMenuId && (
+            <LazyRender>
+              <Footer menuId={bottomMenuId} />
+            </LazyRender>
+          )}
           <MenuSlotPlaceholder
-            position="top"
-            currentMenuId={topMenuId ?? null}
+            position="bottom"
+            currentMenuId={bottomMenuId ?? null}
             contentType="page"
             slug={slug}
             locale={locale}
             onMenuChange={() => refetch()}
           />
         </div>
-        <SectionRenderer 
-          sections={page.sections} 
-          settings={page.settings}
-          contentType="page"
-          slug={slug}
-          locale={locale}
-          variant={forceVariant}
-          singleEntry={page.singleEntry}
-          meta={page.meta as Record<string, unknown> | undefined}
-          param={(page as { param?: Record<string, unknown> }).param}
-          funnel={(page as Record<string, unknown>).funnel}
-        />
-      </MenuVisualContextProvider>
-      <div className="group relative">
-        {bottomMenuId && (
-          <LazyRender>
-            <Footer menuId={bottomMenuId} />
-          </LazyRender>
-        )}
-        <MenuSlotPlaceholder
-          position="bottom"
-          currentMenuId={bottomMenuId ?? null}
-          contentType="page"
-          slug={slug}
-          locale={locale}
-          onMenuChange={() => refetch()}
-        />
       </div>
-    </div>
+    </PageChromeProvider>
   );
 }

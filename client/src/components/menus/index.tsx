@@ -217,9 +217,11 @@ export function Navbar({ config }: { config: NavbarConfig }) {
   const navLinkItems = navItems.filter(
     (item) => item.component === "Dropdown" || item.component === "SimpleLink",
   );
-  const trailingItems = navItems.filter(
-    (item) => item.component === "LanguageSwitcher" || item.component === "Button",
-  );
+  // CTA button sits left of the language switcher.
+  const trailingItems = [
+    ...navItems.filter((item) => item.component === "Button"),
+    ...navItems.filter((item) => item.component === "LanguageSwitcher"),
+  ];
 
   const constrained_margin = config.navbar.constrained_margin;
 

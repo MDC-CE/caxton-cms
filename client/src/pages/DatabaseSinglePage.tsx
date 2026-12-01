@@ -22,8 +22,10 @@ import Footer from "@/components/Footer";
 import LazyRender from "@/components/LazyRender";
 import MenuSlotPlaceholder from "@/components/editing/MenuSlotPlaceholder";
 import { MenuVisualContextProvider } from "@/contexts/MenuVisualContext";
+import { PageChromeProvider } from "@/contexts/PageChromeContext";
 import { useMenuConfig } from "@/hooks/useMenuConfig";
 import { getMenuChromeHeights } from "@/lib/menuChrome";
+import { resolveNavbarBreadcrumbs, resolveNavbarCta } from "@/lib/navbarChrome";
 import LocaleUnavailable, {
   type LocaleUnavailableInfo,
 } from "@/components/LocaleUnavailable";
@@ -221,20 +223,81 @@ export default function DatabaseSinglePage({ contentType }: DatabaseSinglePagePr
     );
   }
 
+  const pageTitle =
+    (typeof page.title === "string" && page.title) ||
+    (typeof page.singleEntry?.title === "string" ? page.singleEntry.title : undefined) ||
+    undefined;
+  const pageFunnel = (page as { funnel?: unknown }).funnel;
+  const pageCallToAction =
+    (page as { call_to_action?: unknown }).call_to_action ??
+    page.singleEntry?.call_to_action;
+  const blogChrome =
+    contentType === "blog"
+      ? {
+          breadcrumbs: resolveNavbarBreadcrumbs({
+            contentType: "blog",
+            slug,
+            title: pageTitle,
+            locale,
+          }),
+          navbarCta: resolveNavbarCta({
+            contentType: "blog",
+            slug,
+            funnel: pageFunnel,
+            callToAction: pageCallToAction,
+            locale,
+          }),
+        }
+      : null;
+
   return (
-    <div data-testid={`page-${contentType}-${slug}`} className="site-theme">
-      <MenuVisualContextProvider
-        value={{
-          sectionBackgroundOverlapsMenu,
-          topChromeHeightDesktop: topChromeHeights.totalHeightDesktop,
-          topChromeHeightMobile: topChromeHeights.totalHeightMobile,
-        }}
-      >
+    <PageChromeProvider value={blogChrome}>
+      <div data-testid={`page-${contentType}-${slug}`} className="site-theme">
+        <MenuVisualContextProvider
+          value={{
+            sectionBackgroundOverlapsMenu,
+            topChromeHeightDesktop: topChromeHeights.totalHeightDesktop,
+            topChromeHeightMobile: topChromeHeights.totalHeightMobile,
+          }}
+        >
+          <div className="group relative">
+            {topMenuId && <Header menuConfig={topMenuConfig} isLoading={isTopMenuLoading} />}
+            <MenuSlotPlaceholder
+              position="top"
+              currentMenuId={topMenuId ?? null}
+              contentType={contentType}
+              slug={slug}
+              locale={locale}
+              onMenuChange={() => refetch()}
+              isSharedTemplate={isSharedTemplate}
+              isDetached={isSharedLayout && pageDetached}
+            />
+          </div>
+          <SectionRenderer
+            sections={page.sections}
+            settings={page.settings}
+            contentType={contentType}
+            slug={slug}
+            locale={locale}
+            variant={variantFromUrl}
+            isSharedTemplate={isSharedTemplate}
+            singleEntry={page.singleEntry}
+            meta={page.meta as Record<string, unknown> | undefined}
+            param={(page as { param?: Record<string, unknown> }).param}
+            allowEntryStructuralOverrides={allowEntryStructuralOverrides}
+            perEntryRemovedSections={page.perEntryRemovedSections}
+            funnel={pageFunnel}
+          />
+        </MenuVisualContextProvider>
         <div className="group relative">
-          {topMenuId && <Header menuConfig={topMenuConfig} isLoading={isTopMenuLoading} />}
+          {bottomMenuId && (
+            <LazyRender>
+              <Footer menuId={bottomMenuId} />
+            </LazyRender>
+          )}
           <MenuSlotPlaceholder
-            position="top"
-            currentMenuId={topMenuId ?? null}
+            position="bottom"
+            currentMenuId={bottomMenuId ?? null}
             contentType={contentType}
             slug={slug}
             locale={locale}
@@ -243,39 +306,7 @@ export default function DatabaseSinglePage({ contentType }: DatabaseSinglePagePr
             isDetached={isSharedLayout && pageDetached}
           />
         </div>
-        <SectionRenderer
-          sections={page.sections}
-          settings={page.settings}
-          contentType={contentType}
-          slug={slug}
-          locale={locale}
-          variant={variantFromUrl}
-          isSharedTemplate={isSharedTemplate}
-          singleEntry={page.singleEntry}
-          meta={page.meta as Record<string, unknown> | undefined}
-          param={(page as { param?: Record<string, unknown> }).param}
-          allowEntryStructuralOverrides={allowEntryStructuralOverrides}
-          perEntryRemovedSections={page.perEntryRemovedSections}
-          funnel={(page as { funnel?: unknown }).funnel}
-        />
-      </MenuVisualContextProvider>
-      <div className="group relative">
-        {bottomMenuId && (
-          <LazyRender>
-            <Footer menuId={bottomMenuId} />
-          </LazyRender>
-        )}
-        <MenuSlotPlaceholder
-          position="bottom"
-          currentMenuId={bottomMenuId ?? null}
-          contentType={contentType}
-          slug={slug}
-          locale={locale}
-          onMenuChange={() => refetch()}
-          isSharedTemplate={isSharedTemplate}
-          isDetached={isSharedLayout && pageDetached}
-        />
       </div>
-    </div>
+    </PageChromeProvider>
   );
 }

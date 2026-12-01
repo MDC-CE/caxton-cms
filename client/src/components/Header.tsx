@@ -1,8 +1,10 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Navbar, MobileNav, renderNavbarItem, type NavbarConfig } from "@/components/menus";
+import { Navbar, MobileNav, renderNavbarItem, type NavbarConfig, type NavbarItem } from "@/components/menus";
 import { TypewriterAnnouncement } from "@/components/menus/TypewriterAnnouncement";
+import { HeaderBreadcrumbs } from "@/components/HeaderBreadcrumbs";
 import { MenuVisualContextProvider } from "@/contexts/MenuVisualContext";
+import { usePageChrome } from "@/contexts/PageChromeContext";
 import { useMenuConfig } from "@/hooks/useMenuConfig";
 import { getMenuChromeHeights } from "@/lib/menuChrome";
 import { useEditModeOptional } from "@/contexts/EditModeContext";
@@ -16,9 +18,42 @@ interface HeaderProps {
   isLoading?: boolean;
 }
 
+function applyNavbarCta(
+  config: NavbarConfig | undefined,
+  cta: { label: string; href: string } | null,
+): NavbarConfig | undefined {
+  if (!config?.navbar?.items || !cta) return config;
+  const items = [...config.navbar.items];
+  const buttonIndex = items.findIndex((item) => item.component === "Button");
+  if (buttonIndex >= 0) {
+    items[buttonIndex] = {
+      ...items[buttonIndex],
+      label: cta.label,
+      href: cta.href,
+      component: "Button",
+    };
+  } else {
+    const buttonItem: NavbarItem = {
+      label: cta.label,
+      href: cta.href,
+      component: "Button",
+      variant: "default",
+    };
+    items.push(buttonItem);
+  }
+  return {
+    ...config,
+    navbar: {
+      ...config.navbar,
+      items,
+    },
+  };
+}
+
 export default function Header({ menuId = "main-navbar", menuConfig: injectedMenuConfig, isLoading: injectedIsLoading }: HeaderProps) {
   const editMode = useEditModeOptional();
   const { i18n } = useTranslation();
+  const pageChrome = usePageChrome();
   const [isScrolled, setIsScrolled] = useState(false);
   const [isPastThreshold, setIsPastThreshold] = useState(false);
   const [isTopZone, setIsTopZone] = useState(true);
@@ -34,12 +69,26 @@ export default function Header({ menuId = "main-navbar", menuConfig: injectedMen
     locale,
     !hasInjectedMenuState,
   );
-  const menuConfig = hasInjectedMenuState ? injectedMenuConfig : queriedMenuConfig;
+  const baseMenuConfig = hasInjectedMenuState ? injectedMenuConfig : queriedMenuConfig;
   const isLoading = hasInjectedMenuState ? !!injectedIsLoading : queriedIsLoading;
+
+  const menuConfig = useMemo(
+    () => applyNavbarCta(baseMenuConfig, pageChrome.navbarCta),
+    [baseMenuConfig, pageChrome.navbarCta],
+  );
+
+  const breadcrumbs = pageChrome.breadcrumbs;
+  const showHeaderBreadcrumbs = breadcrumbs.length > 0;
 
   const logoItem = menuConfig?.navbar?.items?.find(item => item.component === "Logo");
   const langItem = menuConfig?.navbar?.items?.find(item => item.component === "LanguageSwitcher");
   const buttonItems = menuConfig?.navbar?.items?.filter(item => item.component === "Button") ?? [];
+  const hasMobileSheetItems = !!menuConfig?.navbar?.items?.some(
+    (item) =>
+      item.component !== "Logo" &&
+      item.component !== "LanguageSwitcher" &&
+      item.component !== "Button",
+  );
 
   useEffect(() => {
     const handleScroll = () => {
@@ -142,6 +191,34 @@ export default function Header({ menuId = "main-navbar", menuConfig: injectedMen
 
   const totalHeight = isMobile ? totalHeightMobile : totalHeightDesktop;
 
+  const desktopChrome = (() => {
+    if (isLoading) {
+      return (
+        <div className="flex items-center gap-4">
+          {[1, 2, 3, 4, 5].map((i) => (
+            <div key={i} className="h-4 w-20 bg-muted animate-pulse rounded" />
+          ))}
+        </div>
+      );
+    }
+    if (!menuConfig) return null;
+
+    if (showHeaderBreadcrumbs) {
+      return (
+        <nav className="flex w-full items-center gap-3" data-testid="navbar">
+          {logoItem && renderNavbarItem(logoItem, undefined, undefined, menuConfig.navbar?.constrained_margin)}
+          <HeaderBreadcrumbs items={breadcrumbs} />
+          <div className="ml-auto flex shrink-0 items-center gap-1 lg:gap-2" data-testid="navbar-trailing">
+            {buttonItems.map((item) => renderNavbarItem(item))}
+            {langItem && renderNavbarItem(langItem)}
+          </div>
+        </nav>
+      );
+    }
+
+    return <Navbar config={menuConfig} />;
+  })();
+
   return (
     <>
       <div aria-hidden="true" className="hidden nav:block" style={{ height: `${totalHeightDesktop}px` }} />
@@ -176,24 +253,16 @@ export default function Header({ menuId = "main-navbar", menuConfig: injectedMen
           >
             <MenuVisualContextProvider value={{ isCompact: useSubtleAtTop }}>
               <div className={`flex items-center gap-4 ${constrainClass}`} style={{ height: `${navSize}px` }}>
-                <div className="hidden nav:flex flex-1">
-                  {isLoading ? (
-                    <div className="flex items-center gap-4">
-                      {[1, 2, 3, 4, 5].map((i) => (
-                        <div key={i} className="h-4 w-20 bg-muted animate-pulse rounded" />
-                      ))}
-                    </div>
-                  ) : menuConfig ? (
-                    <Navbar config={menuConfig} />
-                  ) : null}
+                <div className="hidden nav:flex flex-1 min-w-0">
+                  {desktopChrome}
                 </div>
 
                 <div className="flex nav:hidden flex-1 items-center justify-between gap-3">
                   {logoItem && renderNavbarItem(logoItem, undefined, undefined, menuConfig?.navbar?.constrained_margin)}
                   <div className="flex items-center gap-2">
-                    {langItem && renderNavbarItem(langItem)}
                     {buttonItems.map((item) => renderNavbarItem(item))}
-                    {menuConfig && <MobileNav config={menuConfig} />}
+                    {langItem && renderNavbarItem(langItem)}
+                    {menuConfig && hasMobileSheetItems && <MobileNav config={menuConfig} />}
                   </div>
                 </div>
               </div>
