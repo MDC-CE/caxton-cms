@@ -330,7 +330,7 @@ function CollapsibleTocNav({
     <nav
       className={cn(
         isSide
-          ? "sticky top-24 hidden lg:block"
+          ? "sticky top-24 z-0 hidden lg:block"
           : "mb-8 rounded-md border border-border bg-muted/30 p-5",
       )}
       aria-label="Table of contents"
@@ -396,7 +396,12 @@ function CollapsibleTocNav({
                 item={item}
                 isActive={h2Active}
                 onNavigate={handleH2Navigate}
-                className={cn("min-w-0", !isSide && "before:hidden")}
+                className={cn(
+                  "min-w-0",
+                  // Side TOC: chevron owns the left gutter; parent bar overlaps it.
+                  // Top TOC: bar is unused. Active children keep their own indicator.
+                  (hasChildren || !isSide) && "before:hidden",
+                )}
               />
               {hasChildren && isExpanded && (
                 <ul
