@@ -96,7 +96,7 @@ describe("duplicate never carries a funnel", () => {
       title: "Copy",
       slugEn: "copy-post",
       sourceSlug: "source-post",
-      skipLocales: ["es"],
+      skipLocales: getSupportedLocales().filter((l) => l !== "en"),
       contentRootName: rootName,
     });
     expect(result.success).toBe(true);
@@ -128,7 +128,7 @@ describe("duplicating a one-address landing", () => {
       title: "Copia",
       slugEs: "copia-landing",
       sourceSlug: "source-landing",
-      skipLocales: ["en"],
+      skipLocales: getSupportedLocales().filter((l) => l !== "es"),
       contentRootName: rootName,
     });
     expect(result.success).toBe(true);
