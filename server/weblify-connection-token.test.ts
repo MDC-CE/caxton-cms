@@ -1,3 +1,6 @@
+import fs from "fs";
+import os from "os";
+import path from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./user-store", () => ({
@@ -36,16 +39,28 @@ import {
   ensureConnectionTokenOwner,
 } from "./weblify-connection-token";
 
+/** Isolate from the developer's real `.local/connection-owner`. */
+function useIsolatedProjectRoot(): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wfy-owner-"));
+  process.env.WEBLIFY_PROJECT_ROOT = root;
+  return root;
+}
+
 describe("ensureConnectionTokenOwner", () => {
+  let isolatedRoot = "";
+
   beforeEach(() => {
     vi.resetAllMocks();
     delete process.env.WEBLIFY_CONNECTION_OWNER;
+    isolatedRoot = useIsolatedProjectRoot();
     vi.mocked(userStore.getOrCreateStaffUserId).mockReturnValue("dev-alice");
     vi.mocked(userStore.renameUser).mockReturnValue({ ok: true });
   });
 
   afterEach(() => {
     delete process.env.WEBLIFY_CONNECTION_OWNER;
+    delete process.env.WEBLIFY_PROJECT_ROOT;
+    if (isolatedRoot) fs.rmSync(isolatedRoot, { recursive: true, force: true });
   });
 
   it("throws when owner file/env missing", () => {
@@ -84,12 +99,13 @@ describe("ensureConnectionTokenOwner", () => {
 
 describe("resolveOwnedStaffSession connection token", () => {
   const token = "wfy_test_connection_token_value_xx";
+  let isolatedRoot = "";
 
   beforeEach(() => {
     vi.resetAllMocks();
     delete process.env.WEBLIFY_CONNECTION_TOKEN;
     delete process.env.WEBLIFY_CONNECTION_OWNER;
-    delete process.env.WEBLIFY_PROJECT_ROOT;
+    isolatedRoot = useIsolatedProjectRoot();
     vi.mocked(getStaffSession).mockResolvedValue(null);
     vi.mocked(userStore.getOrCreateStaffUserId).mockReturnValue("dev-alice");
     vi.mocked(userStore.getUserRoles).mockReturnValue([...WEBLIFY_OWNER_PACK_ROLES]);
@@ -100,6 +116,8 @@ describe("resolveOwnedStaffSession connection token", () => {
   afterEach(() => {
     delete process.env.WEBLIFY_CONNECTION_TOKEN;
     delete process.env.WEBLIFY_CONNECTION_OWNER;
+    delete process.env.WEBLIFY_PROJECT_ROOT;
+    if (isolatedRoot) fs.rmSync(isolatedRoot, { recursive: true, force: true });
   });
 
   it("accepts matching connection token when allowed and owner set", async () => {
