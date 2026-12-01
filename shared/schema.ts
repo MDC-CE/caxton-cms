@@ -474,12 +474,14 @@ export {
   ctaBannerStripSchema,
   ctaBannerResourceShowcaseSchema,
   ctaBannerPromotionSchema,
+  ctaBannerSoftCtaSchema,
   type CtaBannerSection,
   type CtaBannerDefault,
   type CtaBannerForm,
   type CtaBannerStrip,
   type CtaBannerResourceShowcase,
   type CtaBannerPromotion,
+  type CtaBannerSoftCta,
 } from "./site-component-schemas";
 
 // Type alias for backward compatibility

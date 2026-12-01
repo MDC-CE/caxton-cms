@@ -23,7 +23,7 @@ Adapted from the team’s blog brief for Continuing Education (Gabriel / Edwin /
 | Blog post | `blog/<slug>/` + shared `blog/template.en.yml` / `template.es.yml` |
 | Sidebar | Optional — only if the design system already has it; do not invent |
 | Comments | Only if the platform already supports them |
-| Post CTA | `entry.call_to_action` bound in the template — per-entry copy, not hardcoded ESOL quiz chrome on every post |
+| Post CTA | `entry.call_to_action` bound in the shared template — mid soft interrupt + final `cta_banner` `softCta` (playground soft band). Per-entry copy only; do not invent a new CTA layout per post |
 | Persona quiz | On persona landings (`#esol-quiz` modal), not jammed into the shared blog template |
 
 ## What a good article / persona page must carry

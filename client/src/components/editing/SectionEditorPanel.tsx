@@ -3807,6 +3807,7 @@ export function SectionEditorPanel({
                 onChange={(value) => updateProperty("variant", value)}
                 options={[
                   { id: "default", label: "Default (Buttons)" },
+                  { id: "softCta", label: "Soft CTA (blog band)" },
                   { id: "form", label: "Form" },
                   { id: "overlapFooter", label: "Overlap footer" },
                 ]}

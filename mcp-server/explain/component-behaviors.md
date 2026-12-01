@@ -93,5 +93,10 @@ Form / blog `call_to_action.tags` is an optional CRM tag string (comma-separated
 
 ## Blog `call_to_action`
 
-Shared-layout blog CTA (`cta_banner` on `blog/template.{locale}.yml`) binds copy + conversion/tags/success from the entry field `call_to_action`. Same conversion + CRM tag rules as above. Non-effects: does not change form field layout or the shared shell structure — only entry field values.
+Shared-layout blog CTAs bind copy + conversion/tags/success from the entry field `call_to_action` on `blog/template.{locale}.yml`:
+
+- **Mid-read interrupt** — `article.mid_cta` (same soft band as below).
+- **Final close** — `cta_banner` `variant: softCta` (mdc-playground `soft_cta`: full-bleed `#f3f4f6`, dark heading, one blue gradient button with white label).
+
+Visual is fixed by the template; agents set **copy fields only** (`title`, `subtitle`, `text`, `url`, plus conversion/tags/success). Same conversion + CRM tag rules as above. Non-effects: does not change the soft band look, form field layout, or shared shell structure — only entry field values. Do not replace `softCta` with `default` / hard primary banners on awareness blog posts while attached.
 

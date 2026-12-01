@@ -154,12 +154,14 @@ export {
   ctaBannerStripSchema,
   ctaBannerResourceShowcaseSchema,
   ctaBannerPromotionSchema,
+  ctaBannerSoftCtaSchema,
   type CtaBannerSection,
   type CtaBannerDefault,
   type CtaBannerForm,
   type CtaBannerStrip,
   type CtaBannerResourceShowcase,
   type CtaBannerPromotion,
+  type CtaBannerSoftCta,
 } from "../site_learning-mdc-edu/component-registry/cta_banner/v1.0/schema";
 
 // double_cta

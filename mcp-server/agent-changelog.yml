@@ -5,6 +5,19 @@
 window_days: 6
 
 entries:
+  - date: "2026-12-01"
+    summary: "Blog shared template: softCta mid + final; fill call_to_action only"
+    agent_impact:
+      - "Attached blog posts inherit mid soft interrupt + final cta_banner softCta from blog/template.{locale}.yml. Visual is playground soft_cta (grey band, gradient button) — do not redesign per post."
+      - "Fill entry call_to_action copy/conversion only; never add cta_banner/hero/article sections on an attached entry. Detach owns the whole shell."
+      - "Stress N/A (docs + content-registry variant). Reconnect MCP if explain tips look stale."
+    tools_changed: false
+    paths:
+      - mcp-server/explain/shared-layout.md
+      - mcp-server/explain/component-behaviors.md
+      - site_learning-mdc-edu/blog/template.en.yml
+      - site_learning-mdc-edu/blog/template.es.yml
+      - site_learning-mdc-edu/component-registry/cta_banner/v1.0/schema.yml
   - date: "2026-11-26"
     summary: "schema_org: @website refs and site-based Organization / WebSite sections"
     agent_impact:
