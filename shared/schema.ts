@@ -1248,6 +1248,7 @@ const listingCardItemSchema = z.object({
 export const listCardsSectionSchema = z.object({
   type: z.literal("list_cards"),
   version: z.string().optional(),
+  variant: z.string().optional(),
   title: z.string().optional(),
   sub_heading: z.string().optional(),
   layout: z.object({

@@ -15,7 +15,10 @@ import {
   resolveEntryUpdatedAt,
   resolveHreflangsFromRecord,
   RESERVED_UPDATED_AT_FIELD,
+  RESERVED_IMAGE_FIELD,
+  IMAGE_ALIAS_FIELD,
   applyUpdatedAtAliasToEntry,
+  applyImageAliasToEntry,
 } from "./content-types";
 import { resolveFieldValue, applyTransformIfNeeded } from "./transform";
 import { applyPurchasableToRecord } from "./ecommerce/ecommerce-manager";
@@ -282,6 +285,15 @@ function pickListingFields(
   }
 
   if (merged.slug != null && out.slug == null) out.slug = merged.slug;
+
+  // Cover image is a system special (`_image` / `image`) used by listing cards
+  // (`{{ entry._image }}`). Mapping targets that start with `_` are skipped above,
+  // so promote the cover explicitly onto the projection.
+  const imageVal = merged[RESERVED_IMAGE_FIELD] ?? merged[IMAGE_ALIAS_FIELD];
+  if (imageVal !== undefined && imageVal !== null && imageVal !== "") {
+    applyImageAliasToEntry(out, imageVal);
+  }
+
   return out;
 }
 
