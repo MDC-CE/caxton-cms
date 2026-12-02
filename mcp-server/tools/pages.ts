@@ -6953,14 +6953,17 @@ const next_actions: NextAction[] = entryDeleted
     "Unpublish ONE live locale: rename {locale}.yml to draft.{locale}.yml and register it in versioning.yml at 0% traffic. " +
     "Inverse of promote_variant (not of publish_draft). Other live locales stay public. Extra variants are unchanged. published_at is not cleared. " +
     "Blocked on the shared template (slug \"single\" or attached shared-layout) — detach the entry first, then retry on the entry slug. " +
-    "Confirm with the user before calling. Cap: content_promote_variant.",
+    "Confirm with the user before calling. Cap: content_promote_variant. Requires agent_session_id on every call.",
     {
       contentType: z.string().describe("Content type, e.g. 'program', 'page', 'landing'"),
       slug: z.string().describe("Page slug (not \"single\")"),
       locale: z.string().default("en").describe("Live locale to convert, e.g. 'en' or 'es'"),
+      agent_session_id: z
+        .string()
+        .describe("Required. From agent_session start."),
       site: z.string().optional().describe(SITE_PARAM_DESC),
     },
-    async ({ contentType, slug, locale, site }) => {
+    async ({ contentType, slug, locale, agent_session_id, site }) => {
       const siteResult = resolveSiteContext(site);
       if (!siteResult.ok) return siteFailResult(siteResult.error);
       const { contentPath, domain } = siteResult;
@@ -7014,7 +7017,13 @@ const next_actions: NextAction[] = entryDeleted
                 tool: "convert_to_draft",
                 priority: "recommended",
                 reason: "After detach, convert this entry's live locale (not the shared template).",
-                args_hint: { contentType, slug, locale, ...(site ? { site } : {}) },
+                args_hint: {
+                  contentType,
+                  slug,
+                  locale,
+                  agent_session_id,
+                  ...(site ? { site } : {}),
+                },
               },
             ];
         return fail(
@@ -7034,8 +7043,11 @@ const next_actions: NextAction[] = entryDeleted
       }
 
       try {
-        const url = `http://127.0.0.1:${MAIN_SERVER_PORT}/api/versioning/${encodeURIComponent(contentType)}/${encodeURIComponent(slug)}/${encodeURIComponent(locale)}/convert-to-draft`;
-        const res = await fetch(url, { method: "POST", headers: internalHeaders(mcpToken, { site: domain }) });
+        const url = `http://127.0.0.1:${MAIN_SERVER_PORT}/api/versioning/${encodeURIComponent(contentType)}/${encodeURIComponent(slug)}/${encodeURIComponent(locale)}/convert-to-draft${domain ? `?__site=${encodeURIComponent(domain)}` : ""}`;
+        const res = await fetch(url, {
+          method: "POST",
+          headers: internalHeaders(mcpToken, { agentSessionId: agent_session_id, site: domain }),
+        });
         const data = await res.json() as Record<string, unknown>;
         if (!res.ok) {
           return fail((data.error as string) || `Server error: ${res.status}`, {
