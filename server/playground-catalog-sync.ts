@@ -123,7 +123,7 @@ export function writeCatalogSnapshot(contentRoot: string, items: CatalogItem[], 
   fs.writeFileSync(path.join(descriptionsDir, "items.json"), `${JSON.stringify(descriptions, null, 2)}\n`);
   writeYaml(path.join(descriptionsDir, "config.yml"), {
     name: CATALOG_DESCRIPTIONS_DB_NAME,
-    description: "Destiny descriptions for semantic search. One row per language and destiny code.",
+    description: "Destiny descriptions for semantic search. One English row per destiny code, embedded with its title, program area and stream.",
     source: { type: "local", local: { filename: "items.json" } },
     cache: { ttl_minutes: 1440 },
     vector_search: {

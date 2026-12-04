@@ -57,7 +57,10 @@ describe("catalog snapshot", () => {
 
     expect(fat.vector_search.enabled).toBe(false);
     expect(fat.search_fields).toEqual(["title"]);
-    expect(descriptions.vector_search).toEqual({ enabled: true, fields: ["description"] });
+    expect(descriptions.vector_search).toEqual({
+      enabled: true,
+      fields: ["title", "program_area_name", "program_stream_name", "description"],
+    });
     expect(descriptionItems.map((item) => item.destiny_code)).toEqual(["1170129"]);
     expect(fs.existsSync(path.join(root, "db", CATALOG_CHUNKS_DB_NAME))).toBe(false);
     expect(written.descriptionDocuments).toBe(1);
