@@ -5,6 +5,15 @@
 window_days: 6
 
 entries:
+  - date: "2026-12-07"
+    summary: "convert_to_draft requires agent_session_id"
+    agent_impact:
+      - "convert_to_draft now requires agent_session_id (same as other mutates). Call agent_session start first; pass the returned id on every convert_to_draft."
+      - "Missing agent_session_id is refused by the MCP schema before the HTTP call. Session forwarding uses internalHeaders like promote_variant / publish_draft."
+      - "Stress: skip (mutate-only). Reconnect MCP / refresh tools/list after deploy so the required arg appears."
+    tools_changed: true
+    paths:
+      - mcp-server/tools/pages.ts
   - date: "2026-12-01"
     summary: "Blog shared template: softCta mid + final; fill call_to_action only"
     agent_impact:
