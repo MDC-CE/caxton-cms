@@ -1,6 +1,7 @@
 import type { Express, Response } from "express";
 import * as path from "path";
 import { api } from "../rate-limit/api.js";
+import { publicReadUnlessListingsProxy } from "../rate-limit/listings-proxy.js";
 import { databaseManager, type DatabaseManager } from "../database";
 import { getDefaultContentRoot } from "../site-config";
 import {
@@ -41,10 +42,17 @@ function sectionNeedsDynamicResolve(section: Record<string, unknown>): boolean {
 }
 
 export function registerListingsRoutes(app: Express): void {
+  // rate:exempt + publicReadUnlessListingsProxy: anonymous stays on publicRead
+  // (300/min/IP); playground Bearer CAXTON_LISTINGS_PROXY_TOKEN skips that bucket.
   api.get(
     app,
     "/api/listings/search",
-    { rate: "publicRead" },
+    {
+      rate: "exempt",
+      reason:
+        "listings search uses publicReadUnlessListingsProxy (proxy token skips publicRead)",
+    },
+    publicReadUnlessListingsProxy(),
     async (req, res) => {
       try {
         const database = (req.query.database as string) || undefined;

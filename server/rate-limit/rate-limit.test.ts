@@ -257,3 +257,66 @@ describe("markRateLimitSuccess flag", () => {
     expect(res.locals.rateLimitCountSuccess).toBe(true);
   });
 });
+
+describe("listings proxy token skips publicRead", () => {
+  const prevToken = process.env.CAXTON_LISTINGS_PROXY_TOKEN;
+  const prevEnv = process.env.NODE_ENV;
+
+  beforeEach(() => {
+    process.env.NODE_ENV = "production";
+    process.env.CAXTON_LISTINGS_PROXY_TOKEN = "proxy-secret";
+  });
+
+  afterEach(() => {
+    process.env.NODE_ENV = prevEnv;
+    if (prevToken === undefined) delete process.env.CAXTON_LISTINGS_PROXY_TOKEN;
+    else process.env.CAXTON_LISTINGS_PROXY_TOKEN = prevToken;
+  });
+
+  it("matches bearer against CAXTON_LISTINGS_PROXY_TOKEN", async () => {
+    const { listingsProxyTokenMatches } = await import("./listings-proxy.js");
+    expect(
+      listingsProxyTokenMatches(
+        mockReq({ headers: { authorization: "Bearer proxy-secret" } }),
+      ),
+    ).toBe(true);
+    expect(
+      listingsProxyTokenMatches(
+        mockReq({ headers: { authorization: "Bearer wrong" } }),
+      ),
+    ).toBe(false);
+    expect(listingsProxyTokenMatches(mockReq())).toBe(false);
+  });
+
+  it("skips counting when proxy token matches", async () => {
+    const { publicReadUnlessListingsProxy } = await import("./listings-proxy.js");
+    const store = new MemoryRateLimitStore();
+    const mw = publicReadUnlessListingsProxy(store);
+    const req = mockReq({ headers: { authorization: "Bearer proxy-secret" } });
+    const res = mockRes();
+    const next = vi.fn();
+    mw(req, res, next);
+    expect(next).toHaveBeenCalled();
+    res.status(200).json({ ok: true });
+    emitFinish(res);
+    expect(
+      store.getCount(bucketKey("publicRead", "identity", "ip:203.0.113.1", 60_000)),
+    ).toBe(0);
+    store.destroy();
+  });
+
+  it("still rate-limits anonymous callers", async () => {
+    const { publicReadUnlessListingsProxy } = await import("./listings-proxy.js");
+    const store = new MemoryRateLimitStore();
+    const req = mockReq();
+    for (let i = 0; i < 300; i++) {
+      recordRateLimitSuccess("publicRead", req, store);
+    }
+    const res = mockRes();
+    const next = vi.fn();
+    publicReadUnlessListingsProxy(store)(req, res, next);
+    expect(next).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(429);
+    store.destroy();
+  });
+});
