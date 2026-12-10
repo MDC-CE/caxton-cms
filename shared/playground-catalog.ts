@@ -22,6 +22,10 @@ export const CHUNK_VECTOR_FIELDS = ["text"] as const;
 export const DESCRIPTION_SEARCH_LIMIT = 10;
 /** Chunks longer than this are left out. The writer does not split a page. */
 export const CHUNK_MAX_WORDS = 200;
+/** A description sentence shorter than this is not a chunk (titles and topics have no minimum). */
+export const CHUNK_MIN_WORDS = 3;
+/** Sentence chunks kept per row, in reading order. */
+export const CHUNK_MAX_SENTENCES = 6;
 
 const NY_TZ = "America/New_York";
 
@@ -478,6 +482,52 @@ export function toChunkDocuments(chunks: CatalogChunkInput[]): Record<string, un
     });
   }
   return documents;
+}
+
+// "(West Campus)", "- North Campus", "Kendall Campus" at the end of a title, once or repeated
+// (the live catalog has "... (Kendall Campus) (Kendall Campus)").
+const TITLE_CAMPUS_SUFFIX =
+  /(?:\s*(?:\(\s*(?:[\w.'][\w.'-]*\s+){1,3}campus\s*\)|-?\s*(?:[\w.'][\w.'-]*\s+){1,3}campus))+\s*$/i;
+const SENTENCE_END = /(?<=[.!?])\s+/;
+
+function rowText(row: Record<string, unknown>, key: string): string {
+  const value = row[key];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function titleChunkText(row: Record<string, unknown>): string {
+  return rowText(row, "title").replace(TITLE_CAMPUS_SUFFIX, "").trim();
+}
+
+function topicChunkText(row: Record<string, unknown>): string {
+  const parts = [rowText(row, "program_area_name"), rowText(row, "program_stream_name")].filter(Boolean);
+  return [...new Set(parts)].join(" · ");
+}
+
+function sentenceChunkTexts(description: string): string[] {
+  return description
+    .split(SENTENCE_END)
+    .map((sentence) => sentence.trim())
+    .filter((sentence) => wordCount(sentence) >= CHUNK_MIN_WORDS && wordCount(sentence) <= CHUNK_MAX_WORDS)
+    .slice(0, CHUNK_MAX_SENTENCES);
+}
+
+function chunksForRow(row: Record<string, unknown>): CatalogChunkInput[] {
+  const texts: Array<[string, string]> = [
+    ["title", titleChunkText(row)],
+    ["topic", topicChunkText(row)],
+    ...sentenceChunkTexts(rowText(row, "description")).map((text, i): [string, string] => [`sentence-${i + 1}`, text]),
+  ];
+  const base = { lang: row.lang as CatalogLang, kind: row.kind as CatalogKind, destiny_code: rowText(row, "destiny_code") };
+  return texts.filter(([, text]) => text).map(([subtype, text]) => ({ ...base, subtype, text }));
+}
+
+/**
+ * Second-layer texts (SPEC-CAT2): the title without its campus, the program area and stream,
+ * and up to six description sentences, for every row the description index keeps.
+ */
+export function toCatalogChunks(descriptionRows: Record<string, unknown>[]): CatalogChunkInput[] {
+  return descriptionRows.flatMap(chunksForRow);
 }
 
 export function toSearchDocuments(items: CatalogItem[]): Record<string, unknown>[] {
