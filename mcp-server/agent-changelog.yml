@@ -5,6 +5,19 @@
 window_days: 6
 
 entries:
+  - date: "2026-12-10"
+    summary: "Production anonymous MCP clients are propose-only; dangerous HTML rejected on write"
+    agent_impact:
+      - "In production, OAuth clients named unknown-client / Unknown client cannot call direct mutate tools — action_required named_mcp_client_required. Reconnect with a named client; propose_change / update_proposal / agent_session still work."
+      - "Any section HTML with scripts, event handlers (onerror=…), javascript:, or data:text/html is rejected on save (dangerous_html_rejected). No YAML is written; remove the handlers and retry."
+      - "Stress: skip (identity + write gate; harness is read-only). Refresh MCP tools/list after reconnect."
+    tools_changed: false
+    paths:
+      - shared/agent-identity.ts
+      - shared/dangerous-html.ts
+      - mcp-server/lib/loopback.ts
+      - server/routes/sections.ts
+      - server/content-editor.ts
   - date: "2026-12-01"
     summary: "Blog shared template: softCta mid + final; fill call_to_action only"
     agent_impact:

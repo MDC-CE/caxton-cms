@@ -307,6 +307,10 @@ import {
   linkWarningsToastText,
 } from "@/components/editing/BrokenInternalLinksNotice";
 import { BROKEN_INTERNAL_LINKS_CODE, type BrokenInternalLink } from "@shared/internalLinkGate";
+import {
+  DANGEROUS_HTML_CODE,
+  DANGEROUS_HTML_STAFF_MESSAGE,
+} from "@shared/dangerous-html";
 
 const TECHNICAL_SUFFIXES = new Set(["src", "url", "id", "href"]);
 const POSITIONAL_LABELS: Record<string, string> = {
@@ -2882,6 +2886,9 @@ export function SectionEditorPanel({
       } else if (result.code === BROKEN_INTERNAL_LINKS_CODE && result.broken_internal_links?.length) {
         setBrokenLinks(result.broken_internal_links);
         setSaveError(BROKEN_LINKS_STAFF_MESSAGE);
+        return { success: false };
+      } else if (result.code === DANGEROUS_HTML_CODE) {
+        setSaveError(result.error || DANGEROUS_HTML_STAFF_MESSAGE);
         return { success: false };
       } else {
         setSaveError(result.error || "Failed to save changes");

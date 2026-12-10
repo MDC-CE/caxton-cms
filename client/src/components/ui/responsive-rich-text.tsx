@@ -1,4 +1,5 @@
 import { cn } from "@/lib/utils";
+import { sanitizeHtmlForDisplay } from "@shared/dangerous-html";
 
 export type ResponsiveRichTextMobileMax = "md" | "lg";
 
@@ -36,7 +37,7 @@ export function ResponsiveRichText({
         hideBrOnMobile && "rte-responsive--hide-br",
         className,
       )}
-      dangerouslySetInnerHTML={{ __html: html }}
+      dangerouslySetInnerHTML={{ __html: sanitizeHtmlForDisplay(html) }}
       data-testid={testId}
     />
   );

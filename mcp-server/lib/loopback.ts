@@ -7,7 +7,9 @@ import { getActiveRoleId, getActiveMcpToken } from "./auth.js";
 import {
   isExactAgentModel,
   isServerAgentSessionId,
+  isAnonymousMcpClient,
   missingExactModelPayload,
+  namedMcpClientRequiredPayload,
   sessionRequiredPayload,
   sessionUnknownPayload,
   isMcpMutatingTool,
@@ -21,7 +23,10 @@ import {
   type AgentSessionRecord,
 } from "./agent-session-store.js";
 import { resolveSiteContext } from "./content.js";
-import { denyUnscopedProductionMutate } from "./role-connector-guide.js";
+import {
+  denyUnscopedProductionMutate,
+  PROPOSE_ONLY_MUTATING_TOOLS,
+} from "./role-connector-guide.js";
 
 const MCP_SERVER_SECRET = process.env.MCP_SERVER_SECRET || process.env.MCP_API_KEY || "";
 const MAIN_SERVER_PORT = process.env.PORT || "5000";
@@ -118,6 +123,31 @@ export async function assertMutatingAgentIdentity(
   const roleId = getActiveRoleId()?.trim();
   if (!roleId) {
     return denyUnscopedProductionMutate(toolName, getActiveMcpToken());
+  }
+
+  // Production: anonymous OAuth clients (unknown-client / Unknown client) are propose-only.
+  if (
+    process.env.NODE_ENV === "production" &&
+    !PROPOSE_ONLY_MUTATING_TOOLS.has(toolName)
+  ) {
+    const mcpTokenForClient = getActiveMcpToken();
+    const clientName = normalizeMcpClientName(
+      mcpTokenForClient ? getTokenClientName(mcpTokenForClient) : undefined,
+    );
+    if (isAnonymousMcpClient(clientName)) {
+      return actionRequired(namedMcpClientRequiredPayload(toolName), [
+        {
+          tool: "propose_change",
+          priority: "recommended",
+          reason: "Propose-only mode: file an edits proposal instead of direct writes.",
+        },
+        {
+          tool: "get_current_user",
+          priority: "recommended",
+          reason: "Confirm client name after reconnecting with a named OAuth client.",
+        },
+      ]);
+    }
   }
 
   const action = typeof args?.action === "string" ? args.action : undefined;

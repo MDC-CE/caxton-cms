@@ -11,9 +11,15 @@ vi.mock("./oauth.js", () => ({
 vi.mock("./content.js", () => ({
   resolveSiteContext: () => ({ ok: true, contentFolder: "site_test", domain: "test.example" }),
 }));
-vi.mock("./role-connector-guide.js", () => ({
-  denyUnscopedProductionMutate: async () => ({ content: [{ type: "text", text: "{}" }] }),
-}));
+vi.mock("./role-connector-guide.js", async () => {
+  const actual = await vi.importActual<typeof import("./role-connector-guide.js")>(
+    "./role-connector-guide.js",
+  );
+  return {
+    ...actual,
+    denyUnscopedProductionMutate: async () => ({ content: [{ type: "text", text: "{}" }] }),
+  };
+});
 
 const { assertMutatingAgentIdentity } = await import("./loopback");
 const { registerAgentSession, clearAgentSessionsForTests } = await import("./agent-session-store");

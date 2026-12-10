@@ -51,6 +51,24 @@
         "value": "sfmono-regular",
         "createdAt": "2026-09-23T16:00:59.638Z",
         "reason": "System monospace for inline code chips; DESIGN.md does not define a code face"
+      },
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "shared/dangerous-html.test.ts"
+        ],
+        "createdAt": "2026-12-10T16:15:50.245Z",
+        "reason": "XSS unit-fixture: classic onerror bait strings are intentional test payloads, not shipped UI images"
+      },
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "server/dangerous-html-edit.test.ts"
+        ],
+        "createdAt": "2026-12-10T16:16:35.643Z",
+        "reason": "XSS unit-fixture: classic onerror bait strings are intentional test payloads, not shipped UI images"
       }
     ]
   }

@@ -129,6 +129,11 @@ import {
   type ThemeViolation,
 } from "../design/theme-gate";
 import {
+  DANGEROUS_HTML_CODE,
+  DANGEROUS_HTML_STAFF_MESSAGE,
+  findDangerousHtmlInOperations,
+} from "@shared/dangerous-html";
+import {
   TEXT_LIMITS_EXCEEDED_CODE,
   summarizeTextLimitViolations,
   type TextLimitViolation,
@@ -1315,6 +1320,22 @@ export function registerSectionsRoutes(app: Express): void {
         }
       }
 
+      // Reject XSS-class HTML for every writer (staff UI + MCP). No silent strip on save.
+      const dangerousHtml = findDangerousHtmlInOperations(finalOperations);
+      if (!dangerousHtml.ok) {
+        res.status(422).json({
+          error: DANGEROUS_HTML_STAFF_MESSAGE,
+          code: DANGEROUS_HTML_CODE,
+          details: {
+            reason: dangerousHtml.reason,
+            match: dangerousHtml.match,
+            path: dangerousHtml.path,
+            note: "Applies to any HTML in section props, not only one field. Remove scripts and event handlers, then retry.",
+          },
+        });
+        return;
+      }
+
       const touchedSectionIndexes = new Set<number>();
       for (const op of finalOperations as Array<{ action: string; index?: number; path?: string }>) {
         if (op.action === "update_section" && typeof op.index === "number") {
@@ -1542,7 +1563,12 @@ export function registerSectionsRoutes(app: Express): void {
         }
         res.json(response);
       } else {
-        const status = result.errorCode === "seo_index_unavailable" ? 503 : 400;
+        const status =
+          result.errorCode === "seo_index_unavailable"
+            ? 503
+            : result.errorCode === DANGEROUS_HTML_CODE
+              ? 422
+              : 400;
         res.status(status).json({
           error: result.error,
           ...(result.errorCode ? { code: result.errorCode } : {}),

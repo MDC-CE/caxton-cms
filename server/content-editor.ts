@@ -66,6 +66,11 @@ function getDefaultContentRootName(): string {
 
 const safeYamlDump = (obj: unknown, opts?: yaml.DumpOptions): string => dumpContentYaml(obj, opts);
 import type { EditOperation } from "@shared/schema";
+import {
+  DANGEROUS_HTML_CODE,
+  DANGEROUS_HTML_STAFF_MESSAGE,
+  findDangerousHtmlInOperations,
+} from "@shared/dangerous-html";
 import { normalizeLocale, getSupportedLocales, getDefaultLocale } from "./settings";
 import { markFileAsModified } from "./sync-state";
 import { emitClusterHubPathRewriteStarted, emitEntryDeleted } from "./content-events";
@@ -858,7 +863,17 @@ export async function editContent(request: ContentEditRequest): Promise<{
       deprecated: deprecatedErrorInfo(deprecatedGate),
     };
   }
-  
+
+  const dangerousHtml = findDangerousHtmlInOperations(operations);
+  if (!dangerousHtml.ok) {
+    const where = dangerousHtml.path ? ` (${dangerousHtml.path})` : "";
+    return {
+      success: false,
+      error: `${DANGEROUS_HTML_STAFF_MESSAGE}${where}`,
+      errorCode: DANGEROUS_HTML_CODE,
+    };
+  }
+
   try {
     // Attached shared-layout: reject entry structural overlays and layout/menu writes
     const attachedStructuralErr = rejectAttachedStructuralEdit(contentType, slug, contentRoot);

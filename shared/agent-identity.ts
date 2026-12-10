@@ -19,6 +19,25 @@ export const LEGACY_UNKNOWN_ROLE = "unknown";
 /** OAuth client bucket when the connector did not register a display name. */
 export const UNKNOWN_MCP_CLIENT = "unknown-client";
 
+/** Human-readable OAuth fallback used when clientName is blank at registration. */
+export const UNKNOWN_MCP_CLIENT_LABEL = "Unknown client";
+
+/**
+ * True when the MCP OAuth client did not register a real display name
+ * (`unknown-client` / `Unknown client`). Production mutates for these clients
+ * are propose-only.
+ */
+export function isAnonymousMcpClient(client: unknown): boolean {
+  if (typeof client !== "string") return true;
+  const trimmed = client.trim();
+  if (!trimmed) return true;
+  const lower = trimmed.toLowerCase();
+  return (
+    lower === UNKNOWN_MCP_CLIENT ||
+    lower === UNKNOWN_MCP_CLIENT_LABEL.toLowerCase()
+  );
+}
+
 /** Idle window: no events of any type → session fully expired (not open; mutates fail). */
 export const AGENT_SESSION_IDLE_MS = 24 * 60 * 60 * 1000;
 
@@ -231,6 +250,36 @@ export function unscopedMutateDeniedPayload(toolName: string): {
     message:
       `Mutating tool '${toolName}' is not allowed on unscoped /mcp. ` +
       ROLE_CONNECTOR_UI_HINT,
+  };
+}
+
+export function namedMcpClientRequiredPayload(toolName: string): {
+  success: false;
+  action_required: "named_mcp_client_required";
+  code: "named_mcp_client_required";
+  message: string;
+  tool: string;
+  course_of_action: string[];
+  non_effects: string[];
+} {
+  return {
+    success: false,
+    action_required: "named_mcp_client_required",
+    code: "named_mcp_client_required",
+    tool: toolName,
+    message:
+      `Mutating tool '${toolName}' is not allowed for an anonymous MCP client (unknown-client / Unknown client) in production. ` +
+      `Reconnect with a named OAuth client so writes are attributable.`,
+    course_of_action: [
+      "Ask the human to remove and re-add the MCP connector so the OAuth client registers a display name (e.g. Cursor).",
+      "Until then: use propose_change / author update_proposal only (propose-only mode).",
+      "After reconnecting with a named client, refresh MCP tools/list and retry the mutate.",
+    ],
+    non_effects: [
+      "No YAML was written.",
+      "Propose-only tools (propose_change, update_proposal, agent_session) remain available.",
+      "Read tools are unchanged.",
+    ],
   };
 }
 

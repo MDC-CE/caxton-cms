@@ -1,4 +1,5 @@
 import { cn } from "@/lib/utils";
+import { sanitizeHtmlForDisplay } from "@shared/dangerous-html";
 
 export interface RichTextContentProps {
   html: string;
@@ -20,7 +21,7 @@ export function RichTextContent({
   return (
     <div
       className={cn(defaultProseClasses, className)}
-      dangerouslySetInnerHTML={{ __html: html }}
+      dangerouslySetInnerHTML={{ __html: sanitizeHtmlForDisplay(html) }}
       data-testid={testId}
     />
   );

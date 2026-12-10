@@ -3,13 +3,16 @@ import {
   agentIdentityKey,
   isExactAgentModel,
   isServerAgentSessionId,
+  isAnonymousMcpClient,
   issueAgentSessionId,
+  namedMcpClientRequiredPayload,
   START_IGNORES_AGENT_SESSION_ID,
   sameAgentIdentity,
   isStaffUiActor,
   MCP_MUTATING_TOOLS,
   normalizeMcpClientName,
   UNKNOWN_MCP_CLIENT,
+  UNKNOWN_MCP_CLIENT_LABEL,
   sessionRequiredPayload,
   sessionConflictPayload,
 } from "./agent-identity";
@@ -67,6 +70,24 @@ describe("normalizeMcpClientName", () => {
     expect(normalizeMcpClientName("")).toBe(UNKNOWN_MCP_CLIENT);
     expect(normalizeMcpClientName(null)).toBe(UNKNOWN_MCP_CLIENT);
     expect(normalizeMcpClientName("Grok")).toBe("Grok");
+  });
+});
+
+describe("isAnonymousMcpClient", () => {
+  it("treats blank, unknown-client, and Unknown client as anonymous", () => {
+    expect(isAnonymousMcpClient("")).toBe(true);
+    expect(isAnonymousMcpClient(null)).toBe(true);
+    expect(isAnonymousMcpClient(UNKNOWN_MCP_CLIENT)).toBe(true);
+    expect(isAnonymousMcpClient(UNKNOWN_MCP_CLIENT_LABEL)).toBe(true);
+    expect(isAnonymousMcpClient("  Unknown Client  ")).toBe(true);
+    expect(isAnonymousMcpClient("Cursor")).toBe(false);
+  });
+
+  it("named_mcp_client_required payload stays propose-only shaped", () => {
+    const p = namedMcpClientRequiredPayload("update_fields");
+    expect(p.code).toBe("named_mcp_client_required");
+    expect(p.non_effects.some((n) => n.includes("No YAML"))).toBe(true);
+    expect(p.course_of_action.some((c) => c.includes("propose_change"))).toBe(true);
   });
 });
 
