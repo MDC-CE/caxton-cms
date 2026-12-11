@@ -487,6 +487,7 @@ export async function requireDatabasesBrowseAccess(
 /**
  * Validates that the request carries a valid owned staff session.
  * Does not require a specific capability — any authenticated staff session with at least one role is enough.
+ * In production, also accepts Bearer MCP_SERVER_SECRET / MCP_API_KEY (loopback from the MCP process).
  */
 export async function requireStaffSession(
   req: Request,
@@ -507,6 +508,17 @@ export async function requireStaffSession(
       }
     }
     return { authorized: true, token, username: null };
+  }
+
+  const MCP_SERVER_SECRET = process.env.MCP_SERVER_SECRET || process.env.MCP_API_KEY || "";
+  if (MCP_SERVER_SECRET) {
+    const authHeader = req.headers.authorization || "";
+    const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (bearerToken === MCP_SERVER_SECRET) {
+      const mcpAuthorHeader = req.headers["x-mcp-author"];
+      const author = typeof mcpAuthorHeader === "string" && mcpAuthorHeader ? mcpAuthorHeader : null;
+      return { authorized: true, token: bearerToken, username: author };
+    }
   }
 
   if (!token) {

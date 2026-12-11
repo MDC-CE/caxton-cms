@@ -2598,7 +2598,8 @@ export async function commitSingleFile(options: {
 }
 
 /**
- * Get file status comparing local vs remote
+ * Get file status comparing local vs remote.
+ * Local disk reads are limited to paths under configured content roots.
  */
 export async function getRemoteFileStatus(filePath: string): Promise<{
   exists: boolean;
@@ -2609,16 +2610,21 @@ export async function getRemoteFileStatus(filePath: string): Promise<{
   localContent?: string;
   remoteContent?: string;
 }> {
+  const { isPathUnderContentRoots } = await import("./content-path-guard");
+  if (!isPathUnderContentRoots(filePath)) {
+    throw new Error("Invalid file path");
+  }
+
   const { getFileStatus, computeFileSha } = await import("./sync-state");
   const localStatus = getFileStatus(filePath);
-  
+
   // Get remote file info
   const remoteResult = await getRemoteFileContent(filePath);
-  
-  const fullPath = path.join(process.cwd(), filePath);
+
+  const fullPath = path.resolve(process.cwd(), filePath);
   let localContent: string | undefined;
   let localSha: string | null = null;
-  
+
   if (fs.existsSync(fullPath)) {
     localContent = fs.readFileSync(fullPath, 'utf-8');
     localSha = computeFileSha(localContent);

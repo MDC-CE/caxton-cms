@@ -915,7 +915,12 @@ function githubCommitWarning(result: {
 /**
  * Check whether a file has a remote conflict before writing it.
  * Returns conflict info (including remote content) if a conflict is detected,
- * or null if it's safe to proceed.
+ * or { conflict: false } if it's safe to proceed.
+ *
+ * Auth: file-status requires staff session or Bearer MCP_SERVER_SECRET.
+ * Headers come from buildLoopbackHeaders. If auth/secret is missing and the
+ * request fails, this stays fail-open (no conflict) so edits are not blocked —
+ * configure MCP_SERVER_SECRET in production so conflict detection actually runs.
  */
 async function checkRemoteConflict(
   filePath: string,
@@ -923,7 +928,9 @@ async function checkRemoteConflict(
 ): Promise<{ conflict: true; remoteContent: string } | { conflict: false }> {
   try {
     const url = `http://127.0.0.1:${MAIN_SERVER_PORT}/api/github/file-status?file=${encodeURIComponent(filePath)}`;
-    const res = await fetch(url);
+    const res = await fetch(url, {
+      headers: buildLoopbackHeaders(undefined, domain ? { site: domain } : undefined),
+    });
     if (!res.ok) return { conflict: false };
     const data = await res.json() as {
       hasConflict?: boolean;

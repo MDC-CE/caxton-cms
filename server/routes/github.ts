@@ -1744,15 +1744,30 @@ export function registerGithubRoutes(app: Express): void {
   // Get status for a single file (local vs remote)
   app.get("/api/github/file-status", async (req, res) => {
     try {
+      const auth = await requireStaffSession(req, res);
+      if (!auth.authorized) return;
+
       const filePath = req.query.file as string;
       if (!filePath) {
         res.status(400).json({ error: "Missing file parameter" });
         return;
       }
+
+      const { isPathUnderContentRoots } = await import("../content-path-guard");
+      if (!isPathUnderContentRoots(filePath)) {
+        res.status(400).json({ error: "Invalid file path" });
+        return;
+      }
+
       const { getRemoteFileStatus } = await import("../github");
       const status = await getRemoteFileStatus(filePath);
       res.json(status);
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message === "Invalid file path") {
+        res.status(400).json({ error: "Invalid file path" });
+        return;
+      }
       log.error({ err: error }, "Error getting file status:");
       res.status(500).json({ error: "Failed to get file status" });
     }
