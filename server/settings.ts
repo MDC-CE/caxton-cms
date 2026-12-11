@@ -1899,7 +1899,7 @@ export function getSessionSettings(contentRoot?: string): SessionSettings {
  * `location.database` null/empty = do not fill session.location from a campus bank.
  */
 export function updateSessionSettings(
-  input: Partial<SessionSettings> & { location?: Partial<SessionSettings["location"]> },
+  input: Omit<Partial<SessionSettings>, "location"> & { location?: Partial<SessionSettings["location"]> },
   contentRoot?: string,
 ): SessionSettings {
   const settingsPath = getSettingsPath(contentRoot);

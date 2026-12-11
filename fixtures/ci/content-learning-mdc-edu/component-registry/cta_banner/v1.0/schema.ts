@@ -77,6 +77,47 @@ export const ctaBannerPromotionSchema = ctaBannerBaseSchema.extend({
   cta_buttons: z.array(ctaButtonSchema).optional(),
 });
 
+/**
+ * softCta — mdc-playground soft_cta band for Continuing Education blog close.
+ * Full-bleed grey, dark heading, one gradient primary button. Prefer over hard
+ * primary banners on awareness / shared-layout blog posts.
+ */
+export const ctaBannerSoftCtaSchema = ctaBannerBaseSchema.extend({
+  variant: z.literal("softCta"),
+  title: z.string().min(1),
+  cta_text: z.string().optional(),
+  cta_url: z.string().min(1),
+});
+
+// Overlap footer: large primary card that sits over the site footer
+export const ctaBannerOverlapFooterSchema = ctaBannerBaseSchema.extend({
+  variant: z.literal("overlapFooter"),
+  title: z.string().describe("Main heading on the card"),
+  buttons: z.array(ctaButtonSchema).min(1).describe("Actions on the card. First is usually Talk to an advisor"),
+});
+
+export const ctaBannerSplitPhotoSchema = ctaBannerBaseSchema.extend({
+  variant: z.literal("splitPhoto"),
+  title: z.string(),
+  buttons: z.array(ctaButtonSchema).min(1),
+  image_id: z.string(),
+  image_alt: z.string().optional(),
+  frame: z.enum(["none", "line", "glow"]).optional(),
+  frame_color: z.string().optional(),
+  radius: z.enum(["none", "sm", "md", "lg", "full"]).optional(),
+  button_style: z.enum(["solid", "outline", "ghost"]).optional(),
+});
+
+export const ctaBannerEmailCaptureSchema = ctaBannerBaseSchema.extend({
+  variant: z.literal("emailCapture"),
+  title: z.string(),
+  email_label: z.string().optional(),
+  email_placeholder: z.string().optional(),
+  cta: ctaButtonSchema,
+  privacy_note: z.string().optional(),
+  button_style: z.enum(["solid", "outline", "ghost"]).optional(),
+});
+
 // Unified schema supporting all variants
 export const ctaBannerSectionSchema = z.discriminatedUnion("variant", [
   ctaBannerDefaultSchema.innerType().extend({ variant: z.literal("default") }),
@@ -84,6 +125,10 @@ export const ctaBannerSectionSchema = z.discriminatedUnion("variant", [
   ctaBannerStripSchema,
   ctaBannerResourceShowcaseSchema,
   ctaBannerPromotionSchema,
+  ctaBannerSoftCtaSchema,
+  ctaBannerOverlapFooterSchema,
+  ctaBannerSplitPhotoSchema,
+  ctaBannerEmailCaptureSchema,
 ]).or(
   // Backward compatibility: treat sections without variant as "default"
   ctaBannerDefaultSchema
@@ -94,4 +139,8 @@ export type CtaBannerForm = z.infer<typeof ctaBannerFormSchema>;
 export type CtaBannerStrip = z.infer<typeof ctaBannerStripSchema>;
 export type CtaBannerResourceShowcase = z.infer<typeof ctaBannerResourceShowcaseSchema>;
 export type CtaBannerPromotion = z.infer<typeof ctaBannerPromotionSchema>;
+export type CtaBannerSoftCta = z.infer<typeof ctaBannerSoftCtaSchema>;
+export type CtaBannerOverlapFooter = z.infer<typeof ctaBannerOverlapFooterSchema>;
+export type CtaBannerSplitPhoto = z.infer<typeof ctaBannerSplitPhotoSchema>;
+export type CtaBannerEmailCapture = z.infer<typeof ctaBannerEmailCaptureSchema>;
 export type CtaBannerSection = z.infer<typeof ctaBannerSectionSchema>;

@@ -103,6 +103,7 @@ import {
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
 import type { Location } from "@shared/session";
+import { variableValueText } from "@shared/variable-money";
 
 type DashTab = "globals" | "brand" | "how";
 
@@ -452,7 +453,7 @@ export default function VariablesPage() {
       const resolved = definitions
         ? resolveVariable(name, definitions, mockContext)?.value
         : def.default;
-      return (resolved || "").toLowerCase().includes(q);
+      return (variableValueText(resolved) ?? "").toLowerCase().includes(q);
     });
   }, [globals, search, categoryFilter, definitions, mockContext]);
 
@@ -712,7 +713,7 @@ export default function VariablesPage() {
                         const resolution = definitions
                           ? resolveVariable(name, definitions, mockContext)
                           : null;
-                        const resolvedValue = resolution?.value ?? def.default ?? "—";
+                        const resolvedValue = variableValueText(resolution?.value ?? def.default) ?? "—";
                         const overridden =
                           !!definitions &&
                           isVariableOverridden(def, name, definitions, mockContext);
@@ -976,7 +977,7 @@ export default function VariablesPage() {
                     <div key={name} className="px-3 py-2 flex flex-wrap gap-2 justify-between">
                       <code className="text-xs font-mono">{name}</code>
                       <span className="text-sm text-muted-foreground line-clamp-1 max-w-md">
-                        {val || "—"}
+                        {variableValueText(val) || "—"}
                       </span>
                     </div>
                   );

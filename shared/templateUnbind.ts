@@ -1,4 +1,5 @@
 import { parsePipeFallback } from "@shared/json-field";
+import { variableValueText, type VariableValue } from "@shared/variable-money";
 import {
   isEntryOrSingleVarName,
 } from "@shared/entryTemplateVars";
@@ -7,8 +8,8 @@ const EXACT_TEMPLATE_EXPR =
   /^\{\{\s*([^|}]+?)\s*(?:\|\s*([\s\S]*?))?\s*\}\}$/;
 
 export interface TemplateUnbindDefinition {
-  default?: string;
-  conditions?: Array<{ query: Record<string, string>; value: string }>;
+  default?: VariableValue;
+  conditions?: Array<{ query: Record<string, string>; value: VariableValue }>;
   by_locale?: Record<string, string>;
   by_region?: Record<string, string>;
   by_location?: Record<string, string>;
@@ -51,7 +52,7 @@ function resolveGlobalDefault(
         const contextVal = (context as Record<string, string | undefined>)[key];
         return contextVal === val;
       });
-      if (matches) return condition.value;
+      if (matches) return variableValueText(condition.value);
     }
   }
 
@@ -64,7 +65,7 @@ function resolveGlobalDefault(
   if (context.locale && def.by_locale?.[context.locale]) {
     return def.by_locale[context.locale];
   }
-  if (def.default !== undefined) return def.default;
+  if (def.default !== undefined) return variableValueText(def.default);
   return undefined;
 }
 

@@ -26,9 +26,10 @@ function restoreOverrideList(original: unknown[], resolved: unknown[]): unknown[
       continue;
     }
     const next: Record<string, unknown> = { ...r };
-    if (Array.isArray(o.conditions) && Array.isArray(r.conditions)) {
+    const oConditions = o.conditions;
+    if (Array.isArray(oConditions) && Array.isArray(r.conditions)) {
       next.conditions = r.conditions.map((rCond, ci) => {
-        const oCond = o.conditions[ci];
+        const oCond = oConditions[ci];
         if (!isPlainObject(oCond) || !isPlainObject(rCond)) return rCond;
         const merged = { ...rCond };
         for (const key of OPERAND_KEYS) {
