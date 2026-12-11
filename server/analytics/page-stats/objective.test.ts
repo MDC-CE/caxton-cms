@@ -278,3 +278,24 @@ describe("lead_or_enroll_rate metric", () => {
     expect(o.cost?.status).toBe("on_track");
   });
 });
+
+describe("paid channel driver cost", () => {
+  it("in decision stage with conversion_rate shows the paid cost per lead", () => {
+    const paidRow = {
+      channel: "paid", sessions: 100, engaged: 50, moved_forward: 20, reached_decision: 10,
+      lead_later: 5, bounces: 10, prior_sessions: 0, benchmark_rate: null,
+    };
+    const o = buildObjective({
+      stage: "decision",
+      traffic: traffic({ sessions: 500 }, {}, { channels: [paidRow] }),
+      leads: leads(20),
+      paid: paid({ spend: { USD: 1000 }, unique_leads: 20, cost_per_lead: { USD: 50 } }),
+      organic: null,
+      target: { cost: { USD: 25 } },
+      rateBenchmark: null,
+      actions: { checkout_buttons: 0, lead_forms: 1 },
+    });
+    const driver = o.drivers.find((d) => d.kind === "channel");
+    expect(driver?.cost).toEqual({ USD: 50 });
+  });
+});

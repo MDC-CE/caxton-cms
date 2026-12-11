@@ -230,7 +230,7 @@ export function EditModeProvider({ children }: EditModeProviderProps) {
     persistPreviewMode(mode);
     replacePreviewSearch((params) => {
       const next = applyPreviewModeToSearchParams(params, mode, { stripLocationForLlm: true });
-      params.clear();
+      for (const key of Array.from(params.keys())) params.delete(key);
       next.forEach((value, key) => params.set(key, value));
     });
   };

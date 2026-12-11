@@ -125,17 +125,8 @@ function resolveMicroEvents(opts: ResolvePageActionsOpts): { event_names: string
       if (entry.status === "error") {
         broken = true;
       } else if (entry.status === "ok") {
-        // Collect event names from this component's micro events
-        for (const row of entry.map) {
-          if (row.events) {
-            for (const event of row.events) {
-              if (typeof event === "string") {
-                eventNames.add(event);
-              } else if (event && typeof event === "object" && "name" in event) {
-                eventNames.add(String(event.name));
-              }
-            }
-          }
+        for (const rows of Object.values(entry.map)) {
+          for (const row of rows) eventNames.add(row.event);
         }
       }
     }

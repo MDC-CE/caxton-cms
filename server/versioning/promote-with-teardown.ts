@@ -85,10 +85,8 @@ import {
   TEXT_LIMITS_EXCEEDED_CODE,
   summarizeTextLimitViolations,
 } from "@shared/component-text-limits";
-import {
-  evaluateFactLiteralWarnings,
-  type FactLiteralWarning,
-} from "../fact-literals-edit";
+import { evaluateFactLiteralWarnings } from "../fact-literals-edit";
+import type { FactLiteralWarning } from "../fact-literals";
 import {
   normalizeRobotsValue,
   parseRobotsOnPublish,

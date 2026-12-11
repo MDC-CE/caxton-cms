@@ -6,6 +6,7 @@ import { FACT_CATEGORIES, FIGURE_CATEGORIES } from "@shared/variable-metadata";
 import type { VariableDefinition } from "../variable-manager";
 import { textFromUnknown, type OpForClaimCue } from "./claim-cues";
 import { variesBy, type VariesBy } from "../variable-catalog";
+import { variableValueText } from "@shared/variable-money";
 
 const TOKEN_RE = /\{\{\s*(global\.[a-zA-Z0-9_.]+)\s*(?:\|[^}]*)?\}\}/g;
 
@@ -67,7 +68,7 @@ export function summarizeFigureVariables(hits: VariableTokenHit[], defs: Defs): 
     return {
       name: h.name,
       category: h.category,
-      default: def.default ?? null,
+      default: variableValueText(def.default) ?? null,
       varies_by: variesBy(def),
       deprecated: def.deprecated === true,
     };
