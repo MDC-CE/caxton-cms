@@ -9,7 +9,7 @@ import {
   CATALOG_DESCRIPTIONS_DB_NAME,
   type CatalogItem,
 } from "@shared/playground-catalog";
-import { catalogDatabasesToRefresh, writeCatalogSnapshot } from "./playground-catalog-sync";
+import { catalogDatabasesToRefresh, indexCatalogChunks, writeCatalogSnapshot } from "./playground-catalog-sync";
 
 const items: CatalogItem[] = [
   {
@@ -57,11 +57,46 @@ describe("catalog snapshot", () => {
 
     expect(fat.vector_search.enabled).toBe(false);
     expect(fat.search_fields).toEqual(["title"]);
-    expect(descriptions.vector_search).toEqual({ enabled: true, fields: ["description"] });
+    expect(descriptions.vector_search).toEqual({
+      enabled: true,
+      fields: ["title", "program_area_name", "program_stream_name", "description"],
+    });
     expect(descriptionItems.map((item) => item.destiny_code)).toEqual(["1170129"]);
-    expect(fs.existsSync(path.join(root, "db", CATALOG_CHUNKS_DB_NAME))).toBe(false);
+    // SPEC-CAT2 C4: the nightly snapshot now writes the second-layer chunks.
+    const chunkItems = JSON.parse(fs.readFileSync(
+      path.join(root, "db", CATALOG_CHUNKS_DB_NAME, "items.json"),
+      "utf8",
+    )) as Array<{ destiny_code: string; subtype: string; text: string }>;
+    expect(chunkItems.map((c) => [c.destiny_code, c.subtype, c.text])).toEqual([
+      ["1170129", "title", "Practical Nursing"],
+      ["1170129", "sentence-1", "Patient care and the Florida exam."],
+    ]);
+    expect(written.chunkDocuments).toBe(2);
     expect(written.descriptionDocuments).toBe(1);
     expect(catalogDatabasesToRefresh()).toEqual([CATALOG_DB_NAME, CATALOG_DESCRIPTIONS_DB_NAME]);
     expect(catalogDatabasesToRefresh()).not.toContain(CATALOG_CHUNKS_DB_NAME);
+  });
+});
+
+describe("indexCatalogChunks (SPEC-CAT2 C4)", () => {
+  it("indexes the chunks on disk into ce-catalog-chunks on the text field", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "catalog-chunks-"));
+    writeCatalogSnapshot(root, items, "2026-10-30T12:00:00.000Z");
+    const calls: Array<[string, number, string[]]> = [];
+    const indexed = await indexCatalogChunks(root, async (db, rows, fields) => {
+      calls.push([db, rows.length, fields]);
+    });
+    expect(indexed).toBe(2);
+    expect(calls).toEqual([[CATALOG_CHUNKS_DB_NAME, 2, ["text"]]]);
+  });
+
+  it("does nothing when no chunks were written", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "catalog-chunks-none-"));
+    const calls: string[] = [];
+    const indexed = await indexCatalogChunks(root, async (db) => {
+      calls.push(db);
+    });
+    expect(indexed).toBe(0);
+    expect(calls).toEqual([]);
   });
 });

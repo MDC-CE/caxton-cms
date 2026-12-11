@@ -1,3 +1,4 @@
+import { applySecondPass, type SecondPassOutcome } from "./catalog-second-pass";
 import { databaseManager, type DatabaseManager } from "./database";
 import { contentIndex, type ContentIndex } from "./content-index";
 import { getDatabaseName, resolveContentTypeUrl } from "./content-types";
@@ -49,6 +50,10 @@ export interface ListingSearchResult {
   count: number;
   semantic: boolean;
   scores?: Record<string, number>;
+  /** Description catalog only (SPEC-CAT2): the second layer re-ordered the rows. */
+  second_pass?: boolean;
+  /** Description catalog only: blended score by row slug; `scores` stays first-layer. */
+  rerank_scores?: Record<string, number>;
   fallback_reason?: ListingSearchFallbackReason | string;
   fallback_message?: string;
 }
@@ -146,6 +151,7 @@ export async function searchListingItems(
   let scores: Record<string, number> | undefined;
   let fallback_reason: string | undefined;
   let fallback_message: string | undefined;
+  let secondPass: Omit<SecondPassOutcome, "items"> | undefined;
 
   if (hasSearchQuery) {
     const {
@@ -172,6 +178,9 @@ export async function searchListingItems(
     let searchHits = applyFilters(searchResult.items, filters);
 
     const catalogMeaning = descriptionsDb || (semantic && dbName === CATALOG_DB_NAME);
+    if (descriptionsDb && semantic) {
+      ({ items: searchHits, ...secondPass } = await applySecondPass(q, { items: searchHits, scores: scores ?? {} }));
+    }
     if (catalogMeaning) {
       rawItems = searchHits.slice(0, limit);
     } else {
@@ -229,6 +238,7 @@ export async function searchListingItems(
     count: items.length,
     semantic,
     ...(scores && { scores }),
+    ...secondPass,
     ...(fallback_reason && { fallback_reason, fallback_message }),
   };
 }

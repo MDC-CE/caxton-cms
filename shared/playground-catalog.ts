@@ -10,15 +10,22 @@ export type CatalogKind = "course" | "content_piece";
 export const DEFAULT_PLAYGROUND_CATALOG_BASE_URL = "https://mdc-playground.herokuapp.com";
 export const CATALOG_PAGE_LIMIT = 100;
 export const CATALOG_DB_NAME = "ce-catalog";
-/** Description-only embeddings. The destiny code sits beside the vector. */
+/** English rows embedded on title, program area, stream and description. The destiny code sits beside the vector. */
 export const CATALOG_DESCRIPTIONS_DB_NAME = "ce-catalog-descriptions";
 /** Finer texts for a later pass. The nightly catalog sync does not fill this. */
 export const CATALOG_CHUNKS_DB_NAME = "ce-catalog-chunks";
-export const DESCRIPTION_VECTOR_FIELDS = ["description"] as const;
+/** Joined in this order (empty ones skipped) into the text that is embedded for a description row. */
+export const DESCRIPTION_VECTOR_FIELDS = ["title", "program_area_name", "program_stream_name", "description"] as const;
+/** The semantic description index holds English rows only. es/ht rows are copies of the English text today. */
+export const DESCRIPTION_INDEX_LANG: CatalogLang = "en";
 export const CHUNK_VECTOR_FIELDS = ["text"] as const;
 export const DESCRIPTION_SEARCH_LIMIT = 10;
 /** Chunks longer than this are left out. The writer does not split a page. */
 export const CHUNK_MAX_WORDS = 200;
+/** A description sentence shorter than this is not a chunk (titles and topics have no minimum). */
+export const CHUNK_MIN_WORDS = 3;
+/** Sentence chunks kept per row, in reading order. */
+export const CHUNK_MAX_SENTENCES = 6;
 
 const NY_TZ = "America/New_York";
 
@@ -379,24 +386,56 @@ function wordCount(text: string): number {
   return trimmed.split(/\s+/).length;
 }
 
-/** Text that is embedded for a description row. Code, title, and schedule stay out. */
+/** Text that is embedded for a description row: title, program area, stream and description. Code and schedule stay out. */
 export function descriptionEmbeddingText(doc: Record<string, unknown>): string {
-  return String(doc.description ?? "").trim();
+  return DESCRIPTION_VECTOR_FIELDS
+    .map((field) => String(doc[field] ?? "").trim())
+    .filter(Boolean)
+    .join(" ");
+}
+
+const PLACEHOLDER_DESCRIPTION = /^(lorem ipsum\b|description not found$)/i;
+const PLACEHOLDER_TITLE = /^(title not found|validation error)$/i;
+/** Test rows in Destiny ("TESTING SORT", "TESTING NODE 24"). Upper case only, so a real "Testing ..." course stays. */
+const TEST_ROW_TITLE = /^TESTING\b/;
+
+/** Why a catalog row stays out of the description index, or null when it goes in. */
+export function descriptionSkipReason(item: CatalogItem): string | null {
+  if (item.lang !== DESCRIPTION_INDEX_LANG) return "not_english";
+  if (item.is_active === false) return "inactive";
+  const description = (item.description ?? "").trim();
+  if (!description) return "no_description";
+  if (PLACEHOLDER_DESCRIPTION.test(description)) return "placeholder_description";
+  const title = (item.title ?? "").trim();
+  if (PLACEHOLDER_TITLE.test(title) || TEST_ROW_TITLE.test(title)) return "placeholder_title";
+  return null;
+}
+
+function sameText(text: string): string {
+  return text.replace(/\s+/g, " ").trim().toLowerCase();
 }
 
 /**
- * One row per language and destiny code, and only when the description has text.
+ * One English row per destiny code, only for active rows with real text.
+ * Placeholder rows (Lorem ipsum, TESTING, Title not found, Validation error) stay out.
+ * A content piece without its own landing page that repeats the text of an earlier one is a copy and stays out.
  * The nightly pull copies Destiny's description even when the YAML page does not exist yet.
  */
 export function toDescriptionDocuments(items: CatalogItem[]): Record<string, unknown>[] {
   const seen = new Set<string>();
+  const copiedTexts = new Set<string>();
   const documents: Record<string, unknown>[] = [];
   for (const item of items) {
-    const description = (item.description ?? "").trim();
     const destinyCode = (item.destiny_code ?? "").trim();
-    if (!destinyCode || !description) continue;
+    if (!destinyCode || descriptionSkipReason(item)) continue;
+    const description = (item.description ?? "").trim();
     const key = `${item.lang}:${destinyCode}`;
     if (seen.has(key)) continue;
+    if (item.kind === "content_piece" && !(item.landing_slug ?? "").trim()) {
+      const text = sameText(description);
+      if (copiedTexts.has(text)) continue;
+      copiedTexts.add(text);
+    }
     seen.add(key);
     const slug = `${item.lang}:${item.kind}:${destinyCode}`;
     documents.push({
@@ -406,6 +445,9 @@ export function toDescriptionDocuments(items: CatalogItem[]): Record<string, unk
       locale: item.lang,
       kind: item.kind,
       destiny_code: destinyCode,
+      title: (item.title ?? "").trim(),
+      program_area_name: (item.program_area_name ?? "").trim(),
+      program_stream_name: (item.program_stream_name ?? "").trim(),
       description,
     });
   }
@@ -440,6 +482,52 @@ export function toChunkDocuments(chunks: CatalogChunkInput[]): Record<string, un
     });
   }
   return documents;
+}
+
+// "(West Campus)", "- North Campus", "Kendall Campus" at the end of a title, once or repeated
+// (the live catalog has "... (Kendall Campus) (Kendall Campus)").
+const TITLE_CAMPUS_SUFFIX =
+  /(?:\s*(?:\(\s*(?:[\w.'][\w.'-]*\s+){1,3}campus\s*\)|-?\s*(?:[\w.'][\w.'-]*\s+){1,3}campus))+\s*$/i;
+const SENTENCE_END = /(?<=[.!?])\s+/;
+
+function rowText(row: Record<string, unknown>, key: string): string {
+  const value = row[key];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function titleChunkText(row: Record<string, unknown>): string {
+  return rowText(row, "title").replace(TITLE_CAMPUS_SUFFIX, "").trim();
+}
+
+function topicChunkText(row: Record<string, unknown>): string {
+  const parts = [rowText(row, "program_area_name"), rowText(row, "program_stream_name")].filter(Boolean);
+  return [...new Set(parts)].join(" · ");
+}
+
+function sentenceChunkTexts(description: string): string[] {
+  return description
+    .split(SENTENCE_END)
+    .map((sentence) => sentence.trim())
+    .filter((sentence) => wordCount(sentence) >= CHUNK_MIN_WORDS && wordCount(sentence) <= CHUNK_MAX_WORDS)
+    .slice(0, CHUNK_MAX_SENTENCES);
+}
+
+function chunksForRow(row: Record<string, unknown>): CatalogChunkInput[] {
+  const texts: Array<[string, string]> = [
+    ["title", titleChunkText(row)],
+    ["topic", topicChunkText(row)],
+    ...sentenceChunkTexts(rowText(row, "description")).map((text, i): [string, string] => [`sentence-${i + 1}`, text]),
+  ];
+  const base = { lang: row.lang as CatalogLang, kind: row.kind as CatalogKind, destiny_code: rowText(row, "destiny_code") };
+  return texts.filter(([, text]) => text).map(([subtype, text]) => ({ ...base, subtype, text }));
+}
+
+/**
+ * Second-layer texts (SPEC-CAT2): the title without its campus, the program area and stream,
+ * and up to six description sentences, for every row the description index keeps.
+ */
+export function toCatalogChunks(descriptionRows: Record<string, unknown>[]): CatalogChunkInput[] {
+  return descriptionRows.flatMap(chunksForRow);
 }
 
 export function toSearchDocuments(items: CatalogItem[]): Record<string, unknown>[] {

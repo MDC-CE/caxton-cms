@@ -3,7 +3,7 @@ import express from "express";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { CATALOG_DESCRIPTIONS_DB_NAME } from "@shared/playground-catalog";
 import { clearDatabaseSearchMemoryCacheForTests } from "./database-search";
-import { isAvailable, search as vectorSearch } from "./vector-search";
+import { isAvailable, search as vectorSearch, searchChunks } from "./vector-search";
 import { registerDatabasesRoutes } from "./routes/databases";
 import { registerListingsRoutes } from "./routes/listings";
 
@@ -118,6 +118,28 @@ describe("description search over HTTP", () => {
     expect(response.status).toBe(200);
     expect(body.items.map((item) => item.destiny_code)).toEqual(["CM000080"]);
     expect(body.items[0]?.description).toContain("film makeup");
+  });
+
+  it("S3 (SPEC-CAT2): re-orders the rows with the second pass and says so", async () => {
+    vi.mocked(searchChunks).mockResolvedValueOnce([
+      { slug: `${course.slug}:title`, score: 0.99, destiny_code: "1170129", kind: "course" },
+      { slug: `${piece.slug}:sentence-1`, score: 0.1, destiny_code: "CM000080", kind: "content_piece" },
+    ]);
+    const response = await fetch(
+      `${base}/api/listings/search?database=${CATALOG_DESCRIPTIONS_DB_NAME}&q=become+a+nurse&locale=en`,
+    );
+    expect(response.status).toBe(200);
+    const body = await response.json() as {
+      items: Array<{ destiny_code: string }>;
+      scores: Record<string, number>;
+      second_pass: boolean;
+      rerank_scores: Record<string, number>;
+    };
+    expect(body.second_pass).toBe(true);
+    expect(body.items.map((item) => item.destiny_code)).toEqual(["1170129", "CM000080"]);
+    expect(body.scores).toEqual({ [piece.slug]: 0.99, [course.slug]: 0.7 });
+    expect(Object.keys(body.rerank_scores).sort()).toEqual([course.slug, piece.slug].sort());
+    expect(vi.mocked(searchChunks)).toHaveBeenCalledWith("become a nurse", ["CM000080", "1170129"]);
   });
 
   it("rejects a visitor target the catalog does not know", async () => {
