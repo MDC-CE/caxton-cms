@@ -133,15 +133,20 @@ function addCalendarDays(
   return { year: utc.getUTCFullYear(), month: utc.getUTCMonth() + 1, day: utc.getUTCDate() };
 }
 
-/** Next 01:00 America/New_York (after the catalog poll at 00:30). */
-export function nextFaqSyncAt(now = new Date()): Date {
+/** Next wall-clock time (hour:minute) in America/New_York after `now`. */
+export function nextNewYorkTimeAt(hour: number, minute: number, now = new Date()): Date {
   const parts = nyParts(now);
-  let target = zonedToUtc(parts.year, parts.month, parts.day, 1, 0);
+  let target = zonedToUtc(parts.year, parts.month, parts.day, hour, minute);
   if (target.getTime() <= now.getTime()) {
     const next = addCalendarDays(parts.year, parts.month, parts.day, 1);
-    target = zonedToUtc(next.year, next.month, next.day, 1, 0);
+    target = zonedToUtc(next.year, next.month, next.day, hour, minute);
   }
   return target;
+}
+
+/** Next 01:00 America/New_York (after the catalog poll at 00:30). */
+export function nextFaqSyncAt(now = new Date()): Date {
+  return nextNewYorkTimeAt(1, 0, now);
 }
 
 export function msUntilFaqSync(now = new Date()): number {
