@@ -742,6 +742,9 @@ app.use((req, res, next) => {
     void import("./jobs/definitions/playground-faq-sync")
       .then(({ schedulePlaygroundFaqSync }) => schedulePlaygroundFaqSync())
       .catch((err) => logger.warn({ err }, "failed to schedule playground FAQ sync"));
+    void import("./jobs/definitions/luma-events-sync")
+      .then(({ scheduleLumaEventsSync }) => scheduleLumaEventsSync())
+      .catch((err) => logger.warn({ err }, "failed to schedule Luma events sync"));
     for (const ctx of getSiteContextMap().values()) {
       ctx.contentIndex.startSlowScanAsync();
     }

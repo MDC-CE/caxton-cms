@@ -26,6 +26,7 @@ export { HtmlDbReaderRebuildJob } from "./server/jobs/definitions/html-db-reader
 export { HtmlContentTypeListingRebuildJob } from "./server/jobs/definitions/html-content-type-listing-rebuild";
 export { PlaygroundCatalogPollJob } from "./server/jobs/definitions/playground-catalog-poll";
 export { PlaygroundFaqSyncJob } from "./server/jobs/definitions/playground-faq-sync";
+export { LumaEventsSyncJob } from "./server/jobs/definitions/luma-events-sync";
 export { HtmlContentTypeRebuildJob } from "./server/jobs/definitions/html-content-type-rebuild";
 export { LocalDatabaseRefreshJob } from "./server/jobs/definitions/local-database-refresh";
 export { VectorIndexSyncJob } from "./server/jobs/definitions/vector-index-sync";
