@@ -1,9 +1,22 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { describe, expect, it, beforeEach, afterEach } from "vitest";
+import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import yaml from "js-yaml";
 import { formsValidator } from "./forms";
+
+// The default test site has no component registry, so give sticky_cta the
+// form-settings editor it has on real sites (mdc-caxton-site-content).
+vi.mock("../../../server/component-registry", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../../server/component-registry")>();
+  return {
+    ...real,
+    loadAllFieldEditors: (folder?: string) => ({
+      ...real.loadAllFieldEditors(folder),
+      sticky_cta: { form: "form-settings" as const },
+    }),
+  };
+});
 import type { ContentFile, ValidationContext } from "../shared/types";
 
 function makeContext(contentRoot: string, files: ContentFile[]): ValidationContext {

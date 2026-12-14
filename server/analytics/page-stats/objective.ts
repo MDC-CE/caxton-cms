@@ -220,7 +220,7 @@ function buildDrivers(inputs: ObjectiveInputs, metric: ObjectiveMetricId): { dri
     traffic.channels.reduce((s, c) => s + channelNumerator(metric, c), 0),
     total,
   );
-  const paidCost = inputs.paid ? costValues(inputs.stage, traffic, inputs.paid).value : null;
+  const paidCost = inputs.paid ? costValues(inputs.stage, traffic, inputs.paid, metric).value : null;
   const channelDrivers = traffic.channels
     .map((c) => ({
       label: channelLabel(c.channel),

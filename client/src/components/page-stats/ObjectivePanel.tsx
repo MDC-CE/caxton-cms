@@ -346,6 +346,7 @@ const DRIVER_OUTCOME: Record<ObjectiveBlock["primary"]["id"], string> = {
   reached_decision_rate: "went on to reach a decision page",
   task_click_rate: "clicked the page's main task",
   conversion_rate: "became a lead later in the same visit",
+  lead_or_enroll_rate: "sent a lead or clicked to enroll",
 };
 
 function DriverInfo({ driver, objective }: { driver: ObjectiveDriver; objective: ObjectiveBlock }) {
@@ -690,6 +691,8 @@ function stepMeaning(id: FunnelStepId, stage: FunnelStage): string {
         : "Leads whose first visit was this page, wherever they finally converted.";
     case "task_click":
       return "Visits that clicked through to one of the tools or tasks linked from this page.";
+    case "lead_or_enroll":
+      return "Visits that sent a lead or clicked to enroll on this page.";
   }
 }
 
@@ -755,6 +758,8 @@ function stepSource(id: FunnelStepId, stage: FunnelStage, source: TrafficSource 
       ];
     case "task_click":
       return ["Visits that clicked a call to action on this page that leads to an external tool or site.", ga];
+    case "lead_or_enroll":
+      return ["Visits that submitted a lead form or clicked an enroll button on this page.", ga];
   }
 }
 

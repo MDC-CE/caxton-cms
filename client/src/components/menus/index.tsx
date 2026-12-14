@@ -14,6 +14,7 @@ import UniversalImage from "@/components/UniversalImage";
 import LanguageSwitcher from "@/components/LanguageSwitcher";
 import { InternalLink } from "@/components/InternalLink";
 import { useTranslation } from "react-i18next";
+import { variableValueText } from "@shared/variable-money";
 import { useMenuVisualContext } from "@/contexts/MenuVisualContext";
 import { useVariableDefinitions } from "@/hooks/useVariables";
 
@@ -94,8 +95,8 @@ function LogoItem({
   const { isCompact } = useMenuVisualContext();
   const { data: varDefinitions } = useVariableDefinitions();
 
-  const brandLogo = varDefinitions?.["brand.logo"]?.default ?? "";
-  const brandLogoDark = varDefinitions?.["brand.logo_dark"]?.default ?? "";
+  const brandLogo = variableValueText(varDefinitions?.["brand.logo"]?.default) ?? "";
+  const brandLogoDark = variableValueText(varDefinitions?.["brand.logo_dark"]?.default) ?? "";
 
   const lightId = imageId || brandLogo || "4geeks-devs-logo-1763162063433";
   const darkId =

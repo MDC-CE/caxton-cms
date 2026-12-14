@@ -12,6 +12,7 @@ import { emitVariablesChanged } from "./events/emit-entry-events";
 import { child } from "./logger";
 import {
   BUILTIN_CONSENT_KEYS,
+  type ConsentVariableShape,
   consentDefinitionToLocales,
   isBuiltinConsentKey,
   isValidConsentKey,
@@ -21,11 +22,21 @@ import { COOKIE_BANNER_KEYS, type CookieBannerKey } from "@shared/consent";
 import {
   coerceVariableWriteValue,
   normalizeMoneyValue,
+  variableValueText,
   variableValueToDisplayString,
   type MoneyValue,
   type VariableValue,
 } from "@shared/variable-money";
 const log = child({ module: "variable-manager" });
+
+/** Consent copy is text; money values (never expected here) are shown formatted. */
+function toConsentShape(def: VariableDefinition | undefined): ConsentVariableShape | undefined {
+  if (!def) return undefined;
+  return {
+    default: variableValueText(def.default),
+    conditions: def.conditions?.map((c) => ({ query: c.query, value: variableValueText(c.value) ?? "" })),
+  };
+}
 
 export const BRAND_VAR_KEYS = ["brand.title", "brand.logo", "brand.logo_dark"] as const;
 export type BrandVarKey = (typeof BRAND_VAR_KEYS)[number];
@@ -183,9 +194,9 @@ export class VariableManager {
   getBrandSettings(): { title: string; logo: string; logo_dark: string } {
     this.ensureInitialized();
     return {
-      title: this.variables["brand.title"]?.default ?? DEFAULT_BRAND_TITLE,
-      logo: this.variables["brand.logo"]?.default ?? DEFAULT_BRAND_LOGO_ID,
-      logo_dark: this.variables["brand.logo_dark"]?.default ?? "",
+      title: variableValueText(this.variables["brand.title"]?.default) ?? DEFAULT_BRAND_TITLE,
+      logo: variableValueText(this.variables["brand.logo"]?.default) ?? DEFAULT_BRAND_LOGO_ID,
+      logo_dark: variableValueText(this.variables["brand.logo_dark"]?.default) ?? "",
     };
   }
 
@@ -645,8 +656,8 @@ export class VariableManager {
   getLegalSettings(): { legal_terms_url: string; legal_privacy_url: string } {
     this.ensureInitialized();
     return {
-      legal_terms_url: this.variables["reserved.legal_terms_url"]?.default ?? "",
-      legal_privacy_url: this.variables["reserved.legal_privacy_url"]?.default ?? "",
+      legal_terms_url: variableValueText(this.variables["reserved.legal_terms_url"]?.default) ?? "",
+      legal_privacy_url: variableValueText(this.variables["reserved.legal_privacy_url"]?.default) ?? "",
     };
   }
 
@@ -665,7 +676,7 @@ export class VariableManager {
     const result: Record<string, Record<string, string>> = {};
     for (const key of this.listConsentKeys()) {
       result[key] = consentDefinitionToLocales(
-        this.variables[`reserved.${key}`],
+        toConsentShape(this.variables[`reserved.${key}`]),
         defaultLocale,
       );
     }
@@ -700,7 +711,7 @@ export class VariableManager {
     this.ensureInitialized();
     const result: Record<string, Record<string, string>> = {};
     for (const key of COOKIE_BANNER_KEYS) {
-      result[key] = consentDefinitionToLocales(this.variables[`reserved.${key}`], defaultLocale);
+      result[key] = consentDefinitionToLocales(toConsentShape(this.variables[`reserved.${key}`]), defaultLocale);
     }
     return result;
   }
