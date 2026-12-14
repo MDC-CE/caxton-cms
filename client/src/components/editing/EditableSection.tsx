@@ -567,7 +567,10 @@ export function EditableSection({ children, section, index, sectionType, content
     if (sectionId) params.set("sectionId", sectionId);
     if (opts?.cursor) params.set("cursor", opts.cursor);
 
-    const data = await fetch(`/api/git/section-history?${params.toString()}`).then((r) => r.json());
+    const token = getDebugToken();
+    const data = await fetch(`/api/git/section-history?${params.toString()}`, {
+      headers: token ? { Authorization: `Token ${token}` } : {},
+    }).then((r) => r.json());
     const entries = Array.isArray(data.entries) ? data.entries : [];
     if (typeof data.repoUrl === "string" && data.repoUrl.trim()) {
       setHistoryRepoUrl(data.repoUrl.replace(/\.git$/, "").replace(/\/$/, ""));
@@ -1778,7 +1781,11 @@ export function EditableSection({ children, section, index, sectionType, content
                         try {
                           const filePath = buildPageYamlPath();
                           if (!filePath) throw new Error("missing path");
-                          const res = await fetch(`/api/git/file-at?file=${encodeURIComponent(filePath)}&sha=${entry.sha}`);
+                          const histToken = getDebugToken();
+                          const res = await fetch(
+                            `/api/git/file-at?file=${encodeURIComponent(filePath)}&sha=${entry.sha}`,
+                            { headers: histToken ? { Authorization: `Token ${histToken}` } : {} },
+                          );
                           if (!res.ok) throw new Error("not found");
                           const text = await res.text();
                           const { escaped, map } = escapeTemplateVars(text);

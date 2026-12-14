@@ -25,6 +25,7 @@ import { humanizeDatabaseLabel } from "@/lib/staff404";
 import Staff404VariantModal, { type Staff404VariantOption } from "@/components/editing/Staff404VariantModal";
 import { isPreviewListingSharedTemplate, isSharedLayoutType } from "@/lib/sharedLayoutEntry";
 import { staff404PreviewHref } from "@/lib/staff404";
+import { getSessionHeaders } from "@/lib/sessionHeaders";
 
 const RawFileEditorPanel = lazy(() => import("@/components/editing/RawFileEditorPanel"));
 const ProposalReviewDrawer = lazy(() =>
@@ -185,7 +186,9 @@ export default function PrivatePreview() {
         locale,
       });
       if (variant) qs.set("variantSlug", variant);
-      const res = await fetch(`/api/content/raw-file?${qs.toString()}`);
+      const res = await fetch(`/api/content/raw-file?${qs.toString()}`, {
+        headers: getSessionHeaders(),
+      });
       if (!res.ok) return { exists: false };
       const data = await res.json();
       return { exists: !!data.exists };

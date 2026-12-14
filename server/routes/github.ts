@@ -1002,13 +1002,17 @@ export function registerGithubRoutes(app: Express): void {
 
   app.get("/api/git/file-history", async (req, res) => {
     try {
+      const auth = await requireStaffSession(req, res);
+      if (!auth.authorized) return;
+
       const filePath = req.query.file as string;
       const limit = Math.min(parseInt(String(req.query.limit || "20"), 10) || 20, 50);
       if (!filePath || typeof filePath !== "string") {
         res.status(400).json({ error: "file query param required" });
         return;
       }
-      if (/[;&|`$<>]/.test(filePath) || filePath.includes("..") || path.isAbsolute(filePath)) {
+      const { isPathUnderContentRoots } = await import("../content-path-guard");
+      if (!isPathUnderContentRoots(filePath)) {
         res.status(400).json({ error: "Invalid file path" });
         return;
       }
@@ -1034,6 +1038,9 @@ export function registerGithubRoutes(app: Express): void {
 
   app.get("/api/git/section-history", async (req, res) => {
     try {
+      const auth = await requireStaffSession(req, res);
+      if (!auth.authorized) return;
+
       const filePath = req.query.file as string;
       const sectionIdRaw = req.query.sectionId;
       const sectionId =
@@ -1046,7 +1053,8 @@ export function registerGithubRoutes(app: Express): void {
         res.status(400).json({ error: "file query param required" });
         return;
       }
-      if (/[;&|`$<>]/.test(filePath) || filePath.includes("..") || path.isAbsolute(filePath)) {
+      const { isPathUnderContentRoots } = await import("../content-path-guard");
+      if (!isPathUnderContentRoots(filePath)) {
         res.status(400).json({ error: "Invalid file path" });
         return;
       }
@@ -1120,6 +1128,9 @@ export function registerGithubRoutes(app: Express): void {
 
   app.get("/api/git/file-at", async (req, res) => {
     try {
+      const auth = await requireStaffSession(req, res);
+      if (!auth.authorized) return;
+
       const filePath = req.query.file as string;
       const sha = req.query.sha as string;
       if (!filePath || !sha) {
@@ -1130,7 +1141,8 @@ export function registerGithubRoutes(app: Express): void {
         res.status(400).json({ error: "Invalid SHA format" });
         return;
       }
-      if (/[;&|`$<>]/.test(filePath) || filePath.includes("..") || path.isAbsolute(filePath)) {
+      const { isPathUnderContentRoots } = await import("../content-path-guard");
+      if (!isPathUnderContentRoots(filePath)) {
         res.status(400).json({ error: "Invalid file path" });
         return;
       }

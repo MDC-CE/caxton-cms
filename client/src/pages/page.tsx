@@ -26,6 +26,7 @@ import { useEditModeOptional } from "@/contexts/EditModeContext";
 import { useEagerSectionsReady } from "@/hooks/useEagerSectionsReady";
 import { usePageVersionExposure } from "@/hooks/usePageVersionExposure";
 import { usePageTrackingContext } from "@/hooks/usePageTrackingContext";
+import { getSessionHeaders } from "@/lib/sessionHeaders";
 
 const RawFileEditorPanel = lazy(() => import("@/components/editing/RawFileEditorPanel"));
 
@@ -86,7 +87,9 @@ export default function Page() {
   const { data: rawFileCheck } = useQuery<{ exists: boolean }>({
     queryKey: ["/api/content/raw-file", "page", slug, locale],
     queryFn: async () => {
-      const res = await fetch(`/api/content/raw-file?contentType=page&slug=${slug}&locale=${locale}`);
+      const res = await fetch(`/api/content/raw-file?contentType=page&slug=${slug}&locale=${locale}`, {
+        headers: getSessionHeaders(),
+      });
       if (!res.ok) return { exists: false };
       const data = await res.json();
       return { exists: !!data.exists };

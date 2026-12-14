@@ -16,6 +16,7 @@ import {
   unescapeYamlDump,
 } from "@shared/templateVars";
 import { sectionMatchesId } from "@shared/sectionIdentity";
+import { getSessionHeaders } from "@/lib/sessionHeaders";
 
 function extractSectionObject(
   pageYaml: string,
@@ -57,7 +58,7 @@ function dumpSectionYaml(section: unknown | undefined): string {
 async function fetchFileAt(filePath: string, sha: string, signal: AbortSignal): Promise<string | null> {
   const res = await fetch(
     `/api/git/file-at?file=${encodeURIComponent(filePath)}&sha=${encodeURIComponent(sha)}`,
-    { signal },
+    { signal, headers: getSessionHeaders() },
   );
   if (!res.ok) return null;
   return res.text();
