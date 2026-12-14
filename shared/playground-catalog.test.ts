@@ -14,6 +14,8 @@ import {
   toDescriptionDocuments,
   toSearchDocuments,
   descriptionEmbeddingText,
+  descriptionSkipReason,
+  DESCRIPTION_VECTOR_FIELDS,
   type CatalogItem,
 } from "./playground-catalog";
 
@@ -196,7 +198,7 @@ describe("playground catalog client", () => {
     expect(offerings[0].course_url).toContain("courseId=20001023");
   });
 
-  it("embeds only the description and keeps one row per language and destiny code", () => {
+  it("embeds title, program area, stream and description and keeps one English row per destiny code", () => {
     const items: CatalogItem[] = [
       {
         kind: "course",
@@ -204,6 +206,7 @@ describe("playground catalog client", () => {
         title: "Practical Nursing",
         lang: "en",
         program_area_name: "Health",
+        program_stream_name: "Nursing",
         description: "Patient care and the Florida exam.",
         sections: [{ campus: "Wolfson", days: "Monday", start_date: "2026-11-02" }],
       },
@@ -216,14 +219,6 @@ describe("playground catalog client", () => {
         sections: [],
       },
       {
-        kind: "course",
-        destiny_code: "1170129",
-        title: "Enfermería",
-        lang: "es",
-        description: "Cuidado de pacientes.",
-        sections: [],
-      },
-      {
         kind: "content_piece",
         destiny_code: "CM000080",
         title: "A blog post",
@@ -233,18 +228,75 @@ describe("playground catalog client", () => {
       },
     ];
     const docs = toDescriptionDocuments(items);
-    expect(docs).toHaveLength(2);
-    expect(docs.map((doc) => doc.slug)).toEqual([
-      "en:course:1170129",
-      "es:course:1170129",
-    ]);
-    expect(descriptionEmbeddingText(docs[0])).toBe("Patient care and the Florida exam.");
+    expect(docs).toHaveLength(1);
+    expect(docs[0]).toMatchObject({
+      slug: "en:course:1170129",
+      locale: "en",
+      title: "Practical Nursing",
+      program_area_name: "Health",
+      program_stream_name: "Nursing",
+    });
+    expect(descriptionEmbeddingText(docs[0])).toBe(
+      "Practical Nursing Health Nursing Patient care and the Florida exam.",
+    );
     expect(descriptionEmbeddingText(docs[0])).not.toContain("1170129");
     expect(descriptionEmbeddingText(docs[0])).not.toContain("Wolfson");
-    expect(descriptionEmbeddingText(docs[0])).not.toContain("Practical Nursing");
-    expect(docs[0]).not.toHaveProperty("title");
-    expect(docs[0]).not.toHaveProperty("program_area_name");
-    expect(docs[1]).toMatchObject({ locale: "es", destiny_code: "1170129", kind: "course" });
+    expect(descriptionEmbeddingText(docs[0])).not.toContain("Monday");
+  });
+
+  it("joins the embedded fields in order and skips empty ones", () => {
+    expect([...DESCRIPTION_VECTOR_FIELDS]).toEqual(["title", "program_area_name", "program_stream_name", "description"]);
+    expect(descriptionEmbeddingText({ title: "  AI Clinics  ", program_area_name: "", description: "Become an AI Pro." }))
+      .toBe("AI Clinics Become an AI Pro.");
+    expect(descriptionEmbeddingText({ description: "Only a description." })).toBe("Only a description.");
+  });
+
+  it("indexes English rows only", () => {
+    const base = { kind: "course" as const, destiny_code: "25060014", title: "Corporate Income Tax Preparation", description: "Master corporate tax preparation." };
+    const docs = toDescriptionDocuments([
+      { ...base, lang: "es" },
+      { ...base, lang: "ht" },
+      { ...base, lang: "en" },
+    ]);
+    expect(docs.map((doc) => doc.slug)).toEqual(["en:course:25060014"]);
+    expect(descriptionSkipReason({ ...base, lang: "es" })).toBe("not_english");
+    expect(descriptionSkipReason({ ...base, lang: "ht" })).toBe("not_english");
+    expect(descriptionSkipReason({ ...base, lang: "en" })).toBeNull();
+  });
+
+  it("leaves inactive rows out", () => {
+    const row: CatalogItem = { kind: "course", destiny_code: "1159795", title: "Camp", lang: "en", description: "Fun.", is_active: false };
+    expect(descriptionSkipReason(row)).toBe("inactive");
+    expect(toDescriptionDocuments([row])).toEqual([]);
+    expect(descriptionSkipReason({ ...row, is_active: null })).toBeNull();
+  });
+
+  it("leaves placeholder rows out", () => {
+    const row = (title: string, description: string): CatalogItem => ({
+      kind: "content_piece", destiny_code: `CM${title.length}${description.length}`, title, lang: "en", description, landing_slug: "x",
+    });
+    expect(descriptionSkipReason(row("TESTING SORT", "Lorem ipsum dolor sit amet consectetur."))).toBe("placeholder_description");
+    expect(descriptionSkipReason(row("TESTING NODE 24", "Real looking text."))).toBe("placeholder_title");
+    expect(descriptionSkipReason(row("Title not found", "Description not found"))).toBe("placeholder_description");
+    expect(descriptionSkipReason(row("Title not found", "Some text."))).toBe("placeholder_title");
+    expect(descriptionSkipReason(row("Validation error", "Some text."))).toBe("placeholder_title");
+    // A real course whose title starts with "Testing" in normal case stays.
+    expect(descriptionSkipReason(row("Testing and Inspection Basics", "Learn to inspect welds."))).toBeNull();
+    expect(descriptionSkipReason(row("Lorem Ipsum Typography", "A class on fonts."))).toBeNull();
+  });
+
+  it("indexes one copy of a repeated content piece text without its own landing page", () => {
+    const ged = "Toma el control de tu futuro con el programa de preparación GED de MDC.";
+    const docs = toDescriptionDocuments([
+      { kind: "content_piece", destiny_code: "CM962084", title: "Tu camino", lang: "en", description: ged, landing_slug: null },
+      { kind: "content_piece", destiny_code: "CM095511", title: "Tu camino", lang: "en", description: `  ${ged.toUpperCase()} ` },
+      { kind: "content_piece", destiny_code: "CM000062", title: "Your journey", lang: "en", description: ged, landing_slug: "ged" },
+      { kind: "content_piece", destiny_code: "CM000067", title: "Vwayaj", lang: "en", description: ged, landing_slug: "ged.ht" },
+      { kind: "course", destiny_code: "1173073", title: "GED en Español (Padron Campus)", lang: "en", description: ged },
+      { kind: "course", destiny_code: "1159539", title: "GED en Español (Kendall Campus)", lang: "en", description: ged },
+    ]);
+    // Landings with their own page and courses (one per campus) are not collapsed here.
+    expect(docs.map((doc) => doc.destiny_code)).toEqual(["CM962084", "CM000062", "CM000067", "1173073", "1159539"]);
   });
 
   it("keeps short chunks and does not split a long page", () => {

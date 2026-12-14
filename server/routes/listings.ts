@@ -89,6 +89,10 @@ export function registerListingsRoutes(app: Express): void {
           count: result.count,
           semantic: result.semantic,
           ...(result.scores && { scores: result.scores }),
+          ...(result.second_pass !== undefined && {
+            second_pass: result.second_pass,
+            rerank_scores: result.rerank_scores,
+          }),
           ...(result.fallback_reason && {
             fallback_reason: result.fallback_reason,
             fallback_message: result.fallback_message,
