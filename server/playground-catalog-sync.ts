@@ -8,14 +8,18 @@ import { indexInFlightFor, indexItems } from "./vector-search";
 import { child } from "./logger";
 import { getSiteContextMap } from "./site-manager";
 import {
+  CATALOG_CHUNKS_DB_NAME,
   CATALOG_DB_NAME,
   CATALOG_DESCRIPTIONS_DB_NAME,
+  CHUNK_VECTOR_FIELDS,
   DESCRIPTION_VECTOR_FIELDS,
   fetchAllCatalog,
   fetchCatalogDetail,
   nyDateKey,
   offeringsFromCatalog,
   playgroundCatalogBaseUrl,
+  toCatalogChunks,
+  toChunkDocuments,
   toDescriptionDocuments,
   toSearchDocuments,
   type CatalogItem,
@@ -55,7 +59,10 @@ export function startCatalogDescriptionReindex(): { documents: number; indexing:
   return { documents: parsed.length, indexing: already ? "already_running" : "started" };
 }
 
-/** Databases the nightly pull reloads. Chunks are not in this list. */
+/**
+ * Databases the nightly pull reloads. Chunks are not in this list: they have no
+ * config.yml, so they are not a database; indexCatalogChunks indexes them.
+ */
 export function catalogDatabasesToRefresh(): string[] {
   return [CATALOG_DB_NAME, CATALOG_DESCRIPTIONS_DB_NAME];
 }
@@ -94,11 +101,13 @@ export function writeCatalogSnapshot(contentRoot: string, items: CatalogItem[], 
   offerings: number;
   documents: number;
   descriptionDocuments: number;
+  chunkDocuments: number;
 } {
   const today = nyDateKey(new Date(fetchedAt));
   const offerings = offeringsFromCatalog(items, today);
   const documents = toSearchDocuments(items);
   const descriptions = toDescriptionDocuments(items);
+  const chunks = toChunkDocuments(toCatalogChunks(descriptions));
   const dataDir = path.join(contentRoot, "data");
   const dbDir = path.join(contentRoot, "db", CATALOG_DB_NAME);
   const descriptionsDir = path.join(contentRoot, "db", CATALOG_DESCRIPTIONS_DB_NAME);
@@ -123,7 +132,7 @@ export function writeCatalogSnapshot(contentRoot: string, items: CatalogItem[], 
   fs.writeFileSync(path.join(descriptionsDir, "items.json"), `${JSON.stringify(descriptions, null, 2)}\n`);
   writeYaml(path.join(descriptionsDir, "config.yml"), {
     name: CATALOG_DESCRIPTIONS_DB_NAME,
-    description: "Destiny descriptions for semantic search. One row per language and destiny code.",
+    description: "Destiny descriptions for semantic search. One English row per destiny code, embedded with its title, program area and stream.",
     source: { type: "local", local: { filename: "items.json" } },
     cache: { ttl_minutes: 1440 },
     vector_search: {
@@ -133,11 +142,35 @@ export function writeCatalogSnapshot(contentRoot: string, items: CatalogItem[], 
     search_fields: ["description", "destiny_code"],
   });
 
+  writeChunkRows(contentRoot, chunks);
+
   return {
     offerings: offerings.length,
     documents: documents.length,
     descriptionDocuments: descriptions.length,
+    chunkDocuments: chunks.length,
   };
+}
+
+function chunkRowsFile(contentRoot: string): string {
+  return path.join(contentRoot, "db", CATALOG_CHUNKS_DB_NAME, "items.json");
+}
+
+function writeChunkRows(contentRoot: string, chunks: Record<string, unknown>[]): void {
+  fs.mkdirSync(path.dirname(chunkRowsFile(contentRoot)), { recursive: true });
+  fs.writeFileSync(chunkRowsFile(contentRoot), `${JSON.stringify(chunks, null, 2)}\n`);
+}
+
+type ChunkIndexer = (dbName: string, rows: Record<string, unknown>[], fields: string[]) => Promise<void>;
+
+/** Second layer (SPEC-CAT2 C4): embed the chunk rows on disk into ce-catalog-chunks. Returns how many. */
+export async function indexCatalogChunks(contentRoot: string, indexer: ChunkIndexer = indexItems): Promise<number> {
+  const file = chunkRowsFile(contentRoot);
+  const rows = fs.existsSync(file) ? (JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>[]) : [];
+  if (rows.length === 0) return 0;
+  await indexer(CATALOG_CHUNKS_DB_NAME, rows, [...CHUNK_VECTOR_FIELDS]);
+  log.info({ chunks: rows.length }, "[playground-catalog] chunks indexed");
+  return rows.length;
 }
 
 export async function syncPlaygroundCatalog(): Promise<{
@@ -145,6 +178,7 @@ export async function syncPlaygroundCatalog(): Promise<{
   offerings: number;
   documents: number;
   descriptionDocuments: number;
+  chunkDocuments: number;
   contentRoot: string;
 }> {
   const token = catalogToken();
@@ -163,6 +197,8 @@ export async function syncPlaygroundCatalog(): Promise<{
     const pending = indexInFlightFor(name);
     if (pending) await pending;
   }
+  await indexCatalogChunks(site.contentRoot).catch((err) =>
+    log.error({ err }, "[playground-catalog] chunk index failed; the first layer still answers"));
 
   log.info(
     { items: items.length, ...written, contentRoot: site.contentRootName },

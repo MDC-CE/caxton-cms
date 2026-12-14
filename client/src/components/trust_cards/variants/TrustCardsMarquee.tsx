@@ -11,7 +11,8 @@ interface TrustCardsMarqueeProps {
   data: TrustCardsSection;
 }
 
-function titleHtml(title: string, highlight?: string): string {
+function titleHtml(title: string, rawHighlight?: unknown): string {
+  const highlight = typeof rawHighlight === "string" ? rawHighlight : undefined;
   const start = highlight ? title.indexOf(highlight) : -1;
   if (!highlight || start === -1) return title;
   const end = start + highlight.length;
