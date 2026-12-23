@@ -184,6 +184,14 @@ import { collectExternalRedirects, isCheckoutPathContext, siteOwnHosts } from ".
 import { getDefaultContentRoot } from "../site-config";
 import { isMcpLoopbackRequest } from "../mcp-loopback-auth";
 export { isMcpLoopbackRequest };
+
+function mcpLoopbackCaller(req: Request): { token: string; author: string | null } | null {
+  if (!isMcpLoopbackRequest(req)) return null;
+  const token = (req.headers.authorization || "").slice(7).trim();
+  const mcpAuthorHeader = req.headers["x-mcp-author"];
+  const author = typeof mcpAuthorHeader === "string" && mcpAuthorHeader ? mcpAuthorHeader : null;
+  return { token, author };
+}
 const log = child({ module: "routes/_helpers" });
 
 
@@ -266,16 +274,8 @@ async function resolveStaffCapAuth(
     return { authorized: true, token, username: null, author: null };
   }
 
-  const MCP_SERVER_SECRET = process.env.MCP_SERVER_SECRET || process.env.MCP_API_KEY || "";
-  if (MCP_SERVER_SECRET) {
-    const authHeader = req.headers.authorization || "";
-    const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-    if (bearerToken === MCP_SERVER_SECRET) {
-      const mcpAuthorHeader = req.headers["x-mcp-author"];
-      const author = typeof mcpAuthorHeader === "string" && mcpAuthorHeader ? mcpAuthorHeader : null;
-      return { authorized: true, token: bearerToken, username: author, author };
-    }
-  }
+  const mcp = mcpLoopbackCaller(req);
+  if (mcp) return { authorized: true, token: mcp.token, username: mcp.author, author: mcp.author };
 
   if (!token) {
     res.status(401).json({ error: "Authorization required" });
@@ -510,16 +510,8 @@ export async function requireStaffSession(
     return { authorized: true, token, username: null };
   }
 
-  const MCP_SERVER_SECRET = process.env.MCP_SERVER_SECRET || process.env.MCP_API_KEY || "";
-  if (MCP_SERVER_SECRET) {
-    const authHeader = req.headers.authorization || "";
-    const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-    if (bearerToken === MCP_SERVER_SECRET) {
-      const mcpAuthorHeader = req.headers["x-mcp-author"];
-      const author = typeof mcpAuthorHeader === "string" && mcpAuthorHeader ? mcpAuthorHeader : null;
-      return { authorized: true, token: bearerToken, username: author };
-    }
-  }
+  const mcp = mcpLoopbackCaller(req);
+  if (mcp) return { authorized: true, token: mcp.token, username: mcp.author };
 
   if (!token) {
     res.status(401).json({ error: "Authorization required" });
@@ -564,16 +556,8 @@ export async function requireMutatingStaff(
     return { authorized: true, token, username: null, author: null };
   }
 
-  const MCP_SERVER_SECRET = process.env.MCP_SERVER_SECRET || process.env.MCP_API_KEY || "";
-  if (MCP_SERVER_SECRET) {
-    const authHeader = req.headers.authorization || "";
-    const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-    if (bearerToken === MCP_SERVER_SECRET) {
-      const mcpAuthorHeader = req.headers["x-mcp-author"];
-      const author = typeof mcpAuthorHeader === "string" && mcpAuthorHeader ? mcpAuthorHeader : null;
-      return { authorized: true, token: bearerToken, username: author, author };
-    }
-  }
+  const mcp = mcpLoopbackCaller(req);
+  if (mcp) return { authorized: true, token: mcp.token, username: mcp.author, author: mcp.author };
 
   if (!token) {
     res.status(401).json({ error: "Authorization required" });

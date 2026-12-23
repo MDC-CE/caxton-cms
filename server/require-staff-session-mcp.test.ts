@@ -61,12 +61,35 @@ describe("requireStaffSession MCP secret", () => {
         authorization: `Bearer ${SECRET}`,
         "x-mcp-author": "agent",
       },
-    } as Request;
+      socket: { remoteAddress: "127.0.0.1" },
+    } as unknown as Request;
     const res = mockRes();
     const result = await requireStaffSession(req, res);
     expect(result.authorized).toBe(true);
     expect(result.username).toBe("agent");
     expect(resolveOwnedStaffSession).not.toHaveBeenCalled();
+  });
+
+  it("rejects the MCP secret from a remote address", async () => {
+    const req = {
+      headers: { authorization: `Bearer ${SECRET}` },
+      socket: { remoteAddress: "203.0.113.7" },
+    } as unknown as Request;
+    const res = mockRes();
+    const result = await requireStaffSession(req, res);
+    expect(result.authorized).toBe(false);
+    expect(res.statusCode).toBe(401);
+  });
+
+  it("rejects the MCP secret relayed through the public proxy", async () => {
+    const req = {
+      headers: { authorization: `Bearer ${SECRET}`, "x-forwarded-for": "203.0.113.7" },
+      socket: { remoteAddress: "127.0.0.1" },
+    } as unknown as Request;
+    const res = mockRes();
+    const result = await requireStaffSession(req, res);
+    expect(result.authorized).toBe(false);
+    expect(res.statusCode).toBe(401);
   });
 
   it("rejects a wrong Bearer secret", async () => {

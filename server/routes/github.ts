@@ -177,6 +177,7 @@ import {
   extractToken,
   requireCapability,
   requireStaffSession,
+  isMcpLoopbackRequest,
   safeYamlLoad,
   safeYamlDump,
   resolveVariantAssignment,
@@ -1532,13 +1533,7 @@ export function registerGithubRoutes(app: Express): void {
       // Resolve acting username: MCP x-mcp-author / body author, or staff session
       let actingUsername = authorName || null;
       {
-        const authHeader = req.headers.authorization || "";
-        const bearer = authHeader.startsWith("Bearer ")
-          ? authHeader.slice(7).trim()
-          : "";
-        const mcpSecret =
-          process.env.MCP_SERVER_SECRET || process.env.MCP_API_KEY || "";
-        if (bearer && mcpSecret && bearer === mcpSecret) {
+        if (isMcpLoopbackRequest(req)) {
           const mcpAuthor = req.headers["x-mcp-author"];
           if (typeof mcpAuthor === "string" && mcpAuthor.trim()) {
             actingUsername = mcpAuthor.trim();

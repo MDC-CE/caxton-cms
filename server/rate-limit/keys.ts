@@ -1,24 +1,10 @@
 import type { Request } from "express";
 import { createHash } from "crypto";
 import { extractToken } from "../routes/_helpers.js";
-
-function mcpServerSecret(): string {
-  return process.env.MCP_SERVER_SECRET || process.env.MCP_API_KEY || "";
-}
+import { isMcpLoopbackRequest } from "../mcp-loopback-auth.js";
 
 function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex").slice(0, 16);
-}
-
-function bearerToken(req: Request): string {
-  const authHeader = req.headers.authorization || "";
-  return authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-}
-
-function isMcpLoopback(req: Request): boolean {
-  const secret = mcpServerSecret();
-  if (!secret) return false;
-  return bearerToken(req) === secret;
 }
 
 /**
@@ -31,7 +17,7 @@ export function rateLimitIdentityKey(req: Request): string {
     return `user:${mcpAuthor.trim()}`;
   }
 
-  if (isMcpLoopback(req)) {
+  if (isMcpLoopbackRequest(req)) {
     return "mcp:anonymous";
   }
 

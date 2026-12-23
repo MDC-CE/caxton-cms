@@ -8,7 +8,8 @@ function mockReq(headers: Record<string, string>, authorization?: string): Reque
       ...headers,
       ...(authorization ? { authorization } : {}),
     },
-  } as Request;
+    socket: { remoteAddress: "127.0.0.1" },
+  } as unknown as Request;
 }
 
 describe("resolveEventActor", () => {
