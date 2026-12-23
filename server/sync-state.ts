@@ -16,6 +16,7 @@ import { getDefaultContentFolder, getDefaultContentRoot } from "./site-config";
 import { formatAgentAuthorLabel } from "@shared/git-commit-attribution";
 import type { EventActor } from "./events/types";
 import { getContentWriteContext } from "./write-context";
+import { systemFileAuthor } from "./system-file-authors";
 const log = child({ module: "sync-state" });
 
 function defaultContentFolder(): string {
@@ -785,6 +786,9 @@ export function detectPendingChanges(contentRoot?: string): PendingChange[] {
   const changesMap = new Map<string, PendingChange>();
   const currentFiles = getAllContentFiles(contentRoot);
   const processedFiles = new Set<string>();
+  const folder = getContentFolder(contentRoot);
+  const authorOf = (filePath: string, info?: FileSyncInfo) =>
+    info?.author ?? systemFileAuthor(filePath, folder);
   
   for (const filePath of currentFiles) {
     if (!shouldTrackFile(filePath, undefined, contentRoot)) {
@@ -826,7 +830,7 @@ export function detectPendingChanges(contentRoot?: string): PendingChange[] {
           contentType,
           slug,
           localSha: currentSha,
-          author: storedInfo?.author,
+          author: authorOf(filePath, storedInfo),
           date: storedInfo?.modifiedAt,
         });
       } else if (storedInfo.remoteSha !== currentSha) {
@@ -838,7 +842,7 @@ export function detectPendingChanges(contentRoot?: string): PendingChange[] {
           slug,
           localSha: currentSha,
           remoteSha: storedInfo.remoteSha,
-          author: storedInfo.author,
+          author: authorOf(filePath, storedInfo),
           date: storedInfo.modifiedAt,
         });
       } else if (storedInfo.sha !== currentSha) {
@@ -850,7 +854,7 @@ export function detectPendingChanges(contentRoot?: string): PendingChange[] {
           slug,
           localSha: currentSha,
           remoteSha: storedInfo.remoteSha,
-          author: storedInfo.author,
+          author: authorOf(filePath, storedInfo),
           date: storedInfo.modifiedAt,
         });
       }
@@ -870,7 +874,7 @@ export function detectPendingChanges(contentRoot?: string): PendingChange[] {
         slug,
         localSha: '',
         remoteSha: info.remoteSha,
-        author: info.author,
+        author: authorOf(filePath, info),
         date: info.modifiedAt,
       });
     }
