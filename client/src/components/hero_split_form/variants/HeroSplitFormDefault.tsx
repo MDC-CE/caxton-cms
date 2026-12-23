@@ -4,6 +4,7 @@ import type { LeadFormData } from "@shared/schema";
 import RigobotSidePeek from "@/components/custom-icons/RigobotSidePeek";
 import { getIcon } from "@/lib/icons";
 import { cn } from "@/lib/utils";
+import { sanitizeHtmlForDisplay } from "@shared/dangerous-html";
 
 const LeadForm = lazy(() => import("@/components/lead_form/variants/LeadFormDefault"));
 
@@ -79,7 +80,7 @@ export default function HeroSplitFormDefault({ data }: HeroSplitFormDefaultProps
           <h1
             className="mt-5 font-heading font-black text-5xl lg:text-6xl leading-[1.05] tracking-tight text-foreground [&_p]:m-0"
             data-testid="text-hero-split-form-heading"
-            dangerouslySetInnerHTML={{ __html: headingHtml(data.heading, data.heading_highlight) }}
+            dangerouslySetInnerHTML={{ __html: sanitizeHtmlForDisplay(headingHtml(data.heading, data.heading_highlight)) }}
           />
 
           {data.description && (

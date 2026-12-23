@@ -50,7 +50,8 @@ function clipMatch(s: string, max = 80): string {
 export function findDangerousHtml(html: string): DangerousHtmlResult {
   if (!html || typeof html !== "string") return { ok: true };
   // Plain copy without markup / URL schemes is never gated.
-  const looksHtml = html.includes("<") || /javascript\s*:/i.test(html) || DATA_HTML.test(html);
+  const looksHtml =
+    html.includes("<") || html.includes("&") || /javascript\s*:/i.test(html) || DATA_HTML.test(html);
   if (!looksHtml && !EVAL_OR_ATOB.test(html)) return { ok: true };
 
   for (const { re, reason } of PATTERNS) {
@@ -59,6 +60,11 @@ export function findDangerousHtml(html: string): DangerousHtmlResult {
     if (m) {
       return { ok: false, reason, match: clipMatch(m[0]) };
     }
+  }
+  if (html.includes("&")) {
+    const decoded = decodeHtmlEntities(html).replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
+    const m = /(?:javascript|vbscript)\s*:/i.exec(decoded);
+    if (m) return { ok: false, reason: "javascript_url", match: clipMatch(m[0]) };
   }
   return { ok: true };
 }
@@ -115,30 +121,75 @@ export function findDangerousHtmlInOperations(operations: unknown[]): DangerousH
  * Strip executable HTML for visitor render. Prefer rejecting at write; this is
  * defense in depth so existing bad YAML cannot run in the browser.
  */
-export function sanitizeHtmlForDisplay(html: string): string {
+export function sanitizeHtmlForDisplay(html: string | null | undefined): string {
   if (!html || typeof html !== "string") return "";
   let out = html;
-
-  // Executable / metadata tags (write gate still rejects iframe/object/embed/form).
-  // Display keeps existing embeds so legacy HTTPS iframes are not blanked on render.
-  out = out.replace(
-    /<\s*(script|link|meta)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi,
-    "",
-  );
-  out = out.replace(/<\s*(script|link|meta)\b[^>]*\/?\s*>/gi, "");
-
-  // Event handlers: onerror=, onclick=, …
-  out = out.replace(/\s+on[a-z]+\s*=\s*("([^"]*)"|'([^']*)'|[^\s>]+)/gi, "");
-
-  // javascript: / data:text/html in common URL attrs
-  out = out.replace(
-    /\b(href|src|xlink:href|action|formaction)\s*=\s*(["'])\s*(?:javascript\s*:|data\s*:\s*text\s*\/\s*html)[^"']*\2/gi,
-    '$1=$2#$2',
-  );
-  out = out.replace(
-    /\b(href|src|xlink:href|action|formaction)\s*=\s*(?:javascript\s*:|data\s*:\s*text\s*\/\s*html)[^\s>]*/gi,
-    "$1=#",
-  );
-
+  // Removing one tag can join the pieces of another (`<scr<script>…</script>ipt>`).
+  for (let pass = 0; pass < 5; pass++) {
+    const next = sanitizePass(out);
+    if (next === out) break;
+    out = next;
+  }
   return out;
+}
+
+/** Tags dropped together with everything inside them. */
+const DROP_WITH_CONTENT = /<\s*(script|style|template|noscript)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi;
+/** Tags dropped on their own (content stays). Legacy HTTPS iframes are kept on render. */
+const DROP_TAG =
+  /<\s*\/?\s*(script|style|template|noscript|link|meta|base|object|embed|applet|form|frame|frameset)\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+/** An opening tag, quote-aware so `>` inside an attribute value does not end it. */
+const OPEN_TAG = /<([a-zA-Z][a-zA-Z0-9:-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
+/** One attribute: browsers also split attributes on `/` (`<svg/onload=…>`). */
+const ATTRIBUTE = /([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+const URL_ATTRIBUTES = new Set([
+  "href", "src", "xlink:href", "action", "formaction", "background", "poster", "data", "lowsrc", "dynsrc",
+]);
+const DROP_ATTRIBUTES = new Set(["srcdoc", "formaction"]);
+const SAFE_DATA_IMAGE = /^data:image\/(?:png|gif|jpe?g|webp|avif);/;
+
+function sanitizePass(html: string): string {
+  return html
+    .replace(DROP_WITH_CONTENT, "")
+    .replace(DROP_TAG, "")
+    .replace(OPEN_TAG, (_whole, name: string, rawAttrs: string) => {
+      const selfClosing = /\/\s*$/.test(rawAttrs);
+      const kept: string[] = [];
+      for (const m of rawAttrs.matchAll(ATTRIBUTE)) {
+        const attr = m[1].toLowerCase();
+        if (attr.startsWith("on") || DROP_ATTRIBUTES.has(attr)) continue;
+        const value = m[2] ?? m[3] ?? m[4];
+        if (value === undefined) {
+          kept.push(m[1]);
+          continue;
+        }
+        const safe = URL_ATTRIBUTES.has(attr) && isDangerousUrl(value) ? "#" : value;
+        kept.push(`${m[1]}="${safe.replace(/"/g, "&quot;")}"`);
+      }
+      return `<${name}${kept.length ? ` ${kept.join(" ")}` : ""}${selfClosing ? " /" : ""}>`;
+    });
+}
+
+/** Browsers decode entities and ignore whitespace/control characters inside the scheme. */
+export function decodeHtmlEntities(value: string): string {
+  return value
+    .replace(/&#x([0-9a-f]+);?/gi, (_m, hex: string) => safeFromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);?/g, (_m, dec: string) => safeFromCodePoint(parseInt(dec, 10)))
+    .replace(/&(colon|tab|newline|lpar|rpar|sol|amp);/gi, (_m, n: string) =>
+      ({ colon: ":", tab: "\t", newline: "\n", lpar: "(", rpar: ")", sol: "/", amp: "&" })[n.toLowerCase()] ?? "",
+    );
+}
+
+function safeFromCodePoint(code: number): string {
+  try {
+    return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+  } catch {
+    return "";
+  }
+}
+
+function isDangerousUrl(value: string): boolean {
+  const normalized = decodeHtmlEntities(value).replace(/[\u0000-\u0020\u007f-\u009f]/g, "").toLowerCase();
+  if (normalized.startsWith("javascript:") || normalized.startsWith("vbscript:")) return true;
+  return normalized.startsWith("data:") && !SAFE_DATA_IMAGE.test(normalized);
 }

@@ -9,6 +9,7 @@ import {
   type CardsLayoutConfig,
   CARDS_FIXED_WIDTH_PX,
 } from "./cardsLayout";
+import { sanitizeHtmlForDisplay } from "@shared/dangerous-html";
 
 // Falls back to useEffect during SSR to suppress the useLayoutEffect server warning
 const useLayoutEffect = typeof window !== "undefined" ? _useLayoutEffect : useEffect;
@@ -381,7 +382,7 @@ export function CardsDropdown({
       {dropdown.footer?.text && (
         <div
           className="mt-6 pt-4 border-t text-center text-sm text-muted-foreground break-words [&_a]:text-primary [&_a]:no-underline [&_a:hover]:underline"
-          dangerouslySetInnerHTML={{ __html: dropdown.footer.text }}
+          dangerouslySetInnerHTML={{ __html: sanitizeHtmlForDisplay(dropdown.footer.text) }}
         />
       )}
     </div>

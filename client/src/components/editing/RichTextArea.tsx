@@ -10,6 +10,7 @@ import {
 } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
+import { sanitizeHtmlForDisplay } from "@shared/dangerous-html";
 import { LinkPicker } from "@/components/editing/LinkPicker";
 import {
   resolveLineHeightBlocks,
@@ -617,7 +618,7 @@ export function RichTextArea({
   useEffect(() => {
     if (!editableRef.current || initialSynced.current) return;
     initialSynced.current = true;
-    editableRef.current.innerHTML = value || "";
+    editableRef.current.innerHTML = sanitizeHtmlForDisplay(value);
     markLightColorSpans(editableRef.current);
   }, [value]);
 

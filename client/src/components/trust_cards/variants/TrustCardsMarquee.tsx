@@ -3,6 +3,7 @@ import { Star } from "lucide-react";
 import { UniversalImage } from "@/components/UniversalImage";
 import { CSSMarquee } from "@/components/ui/CSSMarquee";
 import type { TrustCardsSection, TrustCardItem } from "@shared/schema";
+import { sanitizeHtmlForDisplay } from "@shared/dangerous-html";
 
 const MIN_PILLS_PER_LOOP = 10;
 const SECONDS_PER_PILL = 10;
@@ -150,7 +151,7 @@ export default function TrustCardsMarquee({ data }: TrustCardsMarqueeProps) {
             <h2
               className="text-3xl md:text-4xl font-heading font-bold leading-tight text-foreground"
               data-testid="text-trust-cards-title"
-              dangerouslySetInnerHTML={{ __html: titleHtml(data.title, data.title_highlight) }}
+              dangerouslySetInnerHTML={{ __html: sanitizeHtmlForDisplay(titleHtml(data.title, data.title_highlight)) }}
             />
           )}
           {data.subtitle && (
