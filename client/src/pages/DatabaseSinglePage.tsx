@@ -179,6 +179,12 @@ export default function DatabaseSinglePage({ contentType }: DatabaseSinglePagePr
     return <LocaleUnavailable info={localeUnavailable} pageLocale={locale} />;
   }
 
+  // During SSR, entry data is not preloaded for variant URLs (e.g. ?force_variant=draft).
+  // Return null so the SSR HTML stays empty — the client renders correctly after hydration.
+  if (IS_SERVER && !page && !error) {
+    return null;
+  }
+
   if (error || !page) {
     if (!IS_SERVER && !error && (waitingForData || isSsrHydrateWindow())) {
       return (

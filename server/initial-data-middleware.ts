@@ -60,6 +60,7 @@ import {
 } from "./image-registry-subset";
 import { resolveEffectiveCanonical } from "./resolve-effective-canonical";
 import { isLocaleHomeAlias } from "@shared/public-app-routes";
+import { resolveLocaleHomeAliasTarget } from "./locale-home-alias";
 import { isSiteThemedPath, type ThemePaint } from "@shared/theme-palette";
 import { loadSiteTheme } from "./theme-config";
 import { injectThemeOverrides } from "./theme-html";
@@ -183,7 +184,15 @@ async function resolvePageQueryInner(
 
   // Locale-home aliases (`/`, `/en`, `/es`, `/us`, `/es/home`) must 301 via
   // redirectMiddleware — never soft-serve the homepage document here.
-  if (isLocaleHomeAlias(cleanUrl)) return null;
+  // `/es/home` is only an alias when the site's Spanish home lives elsewhere
+  // (e.g. `/es/inicio`). When it is the canonical Spanish home, the redirect
+  // target equals the path (no 301), so seed the page like any other URL.
+  if (
+    isLocaleHomeAlias(cleanUrl) &&
+    resolveLocaleHomeAliasTarget(cleanUrl, ci, ci.contentRoot)
+  ) {
+    return null;
+  }
 
   try {
     const resolved = ci.resolveUrl(cleanUrl);
