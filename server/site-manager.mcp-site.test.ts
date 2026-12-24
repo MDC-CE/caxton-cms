@@ -31,6 +31,7 @@ function mockReq(opts: {
       ...(opts.authorization ? { authorization: opts.authorization } : {}),
     },
     query: opts.query ?? {},
+    socket: { remoteAddress: "127.0.0.1" },
     protocol: "http",
     originalUrl: "/",
   } as unknown as Request;

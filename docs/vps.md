@@ -133,7 +133,9 @@ Each release gets a fresh content pull, so anything saved on the live server but
 | `auto_commit_disabled` | Auto-sync is off on the server (`GITHUB_AUTO_COMMIT_ENABLED`). |
 | `live_server_down` | The site did not answer; start it and redeploy, or push from Sync. |
 
-**Emergency.** Actions → Deploy to VPS → Run workflow → tick **Skip content check** (or `gh workflow run deploy-vps.yml -f skip_content_flush=true`). The deploy copies the unpushed files to `persistent/unpushed-content/<release>/` (with `manifest.json`) and continues. Restore them by hand afterwards; until the old release is pruned, the originals also stay in `releases/<old-sha>/`.
+**Emergency.** Actions → Deploy to VPS → Run workflow → tick **Skip content check** (or `gh workflow run deploy-caxton-learning.yml -f skip_content_flush=true`). The deploy copies the unpushed files to `persistent/unpushed-content/<release>/` (with `manifest.json`) and continues. Restore them by hand afterwards; until the old release is pruned, the originals also stay in `releases/<old-sha>/`.
+
+**Emergency when `content:pull` fails** (bad/expired `GITHUB_TOKEN`, or content repo 401/404): tick **Skip GitHub content pull** (`skip_content_pull=true`). The deploy copies each `site_*` folder from the **live** release into the new release instead of pulling from GitHub. Use only when you must ship app code and cannot fix the token yet; content will match whatever is live today (not necessarily latest GitHub).
 
 Code: [`server/content-flush.ts`](../server/content-flush.ts), [`server/content-write-pause.ts`](../server/content-write-pause.ts), [`server/routes/internal-content.ts`](../server/routes/internal-content.ts), [`scripts/content-pending.ts`](../scripts/content-pending.ts).
 

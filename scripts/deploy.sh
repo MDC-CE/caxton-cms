@@ -26,6 +26,8 @@
 #           SIDEQUEST_SERVICE_NAME (default caxton-sidequest), HEALTH_PORT (default PORT or 5000).
 # Optional: SKIP_CONTENT_FLUSH=1 (deploy even with unpushed server content; copies saved to
 #   persistent/unpushed-content/<release>/). See "Content check" below and docs/vps.md.
+# Optional: SKIP_CONTENT_PULL=1 (skip GitHub content:pull; copy site_* from the live release
+#   instead — emergency when GITHUB_TOKEN cannot read the content repo).
 # Optional: SKIP_RENDER_GATE=1 (go live even when the page render check fails; it still reports).
 # Optional: DEPLOY_RUN_URL (Actions run link stored with the render check result).
 set -euo pipefail
@@ -748,8 +750,28 @@ if [[ "$CONTENT_DISK_CHECK_PENDING" == "1" ]]; then
   content_disk_check pre-build || content_left_behind pre-build
 fi
 
-echo "[deploy] pulling content (blocking, pre-flip)"
-npm run content:pull -- --required
+if [[ "${SKIP_CONTENT_PULL:-}" == "1" || "${SKIP_CONTENT_PULL:-}" == "true" ]]; then
+  live_for_seed="$(readlink -f "$CURRENT_LINK" 2>/dev/null || true)"
+  if [[ -z "$live_for_seed" || ! -d "$live_for_seed" ]]; then
+    echo "ERROR: SKIP_CONTENT_PULL=1 but no live release to copy site_* from ($CURRENT_LINK)" >&2
+    exit 1
+  fi
+  echo "[deploy] SKIP_CONTENT_PULL: seeding site_* from live $live_for_seed (GitHub pull skipped)"
+  while IFS= read -r folder; do
+    [[ -n "$folder" ]] || continue
+    if [[ -d "$live_for_seed/$folder" ]]; then
+      rm -rf "$RELEASE/$folder"
+      cp -a "$live_for_seed/$folder" "$RELEASE/$folder"
+      echo "[deploy] seeded $folder"
+    else
+      echo "[deploy] WARNING: $folder missing on live; leaving empty dir in release" >&2
+      mkdir -p "$RELEASE/$folder"
+    fi
+  done < <(list_sites_yml_folders "$PERSISTENT/sites.yml")
+else
+  echo "[deploy] pulling content (blocking, pre-flip)"
+  npm run content:pull -- --required
+fi
 fix_site_dirs_group_access
 
 echo "[deploy] compiling"

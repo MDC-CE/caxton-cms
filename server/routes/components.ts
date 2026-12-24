@@ -1069,21 +1069,22 @@ export function registerComponentsRoutes(app: Express): void {
     res.json({ version: resolvedVersion, examples, index });
   });
 
-  app.get("/api/content/folder-files", (req, res) => {
+  app.get("/api/content/folder-files", async (req, res) => {
     try {
+      const auth = await requireStaffSession(req, res);
+      if (!auth.authorized) return;
+
       const folderPath = req.query.path as string;
       if (!folderPath) {
         res.status(400).json({ error: "Folder path is required" });
         return;
       }
-      const normalizedPath = path.normalize(folderPath);
-      if (
-        !normalizedPath.startsWith(getContentRootName(res) + "/") ||
-        normalizedPath.includes("..")
-      ) {
-        res.status(403).json({ error: "Access denied" });
+      const { isPathUnderContentRoots } = await import("../content-path-guard");
+      if (!isPathUnderContentRoots(folderPath)) {
+        res.status(400).json({ error: "Invalid file path" });
         return;
       }
+      const normalizedPath = path.normalize(folderPath).replace(/\\/g, "/");
       const entry = getCI(res).findByPath(normalizedPath);
       if (!entry) {
         res.status(404).json({ error: "Folder not found" });
@@ -1137,8 +1138,11 @@ export function registerComponentsRoutes(app: Express): void {
     }
   });
 
-  app.get("/api/content/index", (_req, res) => {
+  app.get("/api/content/index", async (req, res) => {
     try {
+      const auth = await requireStaffSession(req, res);
+      if (!auth.authorized) return;
+
       const entries = getCI(res).listAll();
       const stats = getCI(res).getStats();
       res.json({ entries, stats });
@@ -1148,8 +1152,11 @@ export function registerComponentsRoutes(app: Express): void {
     }
   });
 
-  app.post("/api/content/index/refresh", (_req, res) => {
+  app.post("/api/content/index/refresh", async (req, res) => {
     try {
+      const auth = await requireStaffSession(req, res);
+      if (!auth.authorized) return;
+
       getCI(res).refresh({ syncSlow: true });
       const stats = getCI(res).getStats();
       res.json({ refreshed: true, stats });
@@ -1159,8 +1166,11 @@ export function registerComponentsRoutes(app: Express): void {
     }
   });
 
-  app.get("/api/content/file", (req, res) => {
+  app.get("/api/content/file", async (req, res) => {
     try {
+      const auth = await requireStaffSession(req, res);
+      if (!auth.authorized) return;
+
       const filePath = req.query.path as string;
 
       if (!filePath) {
@@ -1168,18 +1178,13 @@ export function registerComponentsRoutes(app: Express): void {
         return;
       }
 
-      // Security: only allow files within the site's content directory
-      const normalizedPath = path.normalize(filePath);
-      if (
-        !normalizedPath.startsWith(getContentRootName(res) + "/") ||
-        normalizedPath.includes("..")
-      ) {
-        res.status(403).json({
-          error: `Access denied: Only ${getContentRootName(res)} files allowed`,
-        });
+      const { isPathUnderContentRoots } = await import("../content-path-guard");
+      if (!isPathUnderContentRoots(filePath)) {
+        res.status(400).json({ error: "Invalid file path" });
         return;
       }
 
+      const normalizedPath = path.normalize(filePath).replace(/\\/g, "/");
       const fullPath = path.join(process.cwd(), normalizedPath);
 
       if (!fs.existsSync(fullPath)) {
@@ -1195,8 +1200,11 @@ export function registerComponentsRoutes(app: Express): void {
     }
   });
 
-  app.get("/api/content/raw-file", (req, res) => {
+  app.get("/api/content/raw-file", async (req, res) => {
     try {
+      const auth = await requireStaffSession(req, res);
+      if (!auth.authorized) return;
+
       const contentType = req.query.contentType as string;
       const slug = req.query.slug as string;
       const locale = (req.query.locale as string) || getDefaultLocale();

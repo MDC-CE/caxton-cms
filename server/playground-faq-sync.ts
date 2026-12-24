@@ -6,6 +6,7 @@ import path from "path";
 import yaml from "js-yaml";
 import { child } from "./logger";
 import { getSiteContextMap } from "./site-manager";
+import { FAQ_BANK_FILE, FAQ_SYNC_AUTHOR, recordSystemWrites } from "./system-file-authors";
 import {
   FAQ_DB_NAME,
   assessFaqSyncPayload,
@@ -152,6 +153,7 @@ export async function syncPlaygroundFaqs(opts?: {
 
   const merged = mergeFaqBankFromApi(existing, rows);
   const faqsPath = writeFaqBankYaml(contentRoot, merged.faqs);
+  await recordSystemWrites(contentRoot, [FAQ_BANK_FILE], FAQ_SYNC_AUTHOR);
 
   let reindexed = false;
   let reindexSkipped: string | undefined;

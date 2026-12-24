@@ -8,6 +8,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/hooks/use-toast";
 import { apiFetch } from "@/lib/queryClient";
+import { getSessionHeaders } from "@/lib/sessionHeaders";
 
 export type FolderRestoreMode = "undo" | "restore";
 
@@ -285,14 +286,32 @@ export function FolderRestoreDialog({
                           )}
                         </div>
                         {f.restorable && (
-                          <a
-                            href={`/api/git/file-at?${new URLSearchParams({ file: f.path, sha: data.sourceSha })}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
+                          <button
+                            type="button"
                             className="text-[11px] text-muted-foreground underline underline-offset-2 hover:text-foreground shrink-0"
+                            onClick={async () => {
+                              try {
+                                const res = await fetch(
+                                  `/api/git/file-at?${new URLSearchParams({ file: f.path, sha: data.sourceSha })}`,
+                                  { headers: getSessionHeaders() },
+                                );
+                                if (!res.ok) throw new Error("Preview failed");
+                                const text = await res.text();
+                                const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+                                const url = URL.createObjectURL(blob);
+                                window.open(url, "_blank", "noopener,noreferrer");
+                                setTimeout(() => URL.revokeObjectURL(url), 60_000);
+                              } catch {
+                                toast({
+                                  title: "Preview failed",
+                                  description: "Could not load that file revision.",
+                                  variant: "destructive",
+                                });
+                              }
+                            }}
                           >
                             Preview
-                          </a>
+                          </button>
                         )}
                       </li>
                     ))}

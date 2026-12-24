@@ -5,6 +5,7 @@
  */
 
 import type { NextFunction, Request, Response } from "express";
+import { isMcpLoopbackRequest } from "./mcp-loopback-auth";
 
 export const SITE_UPDATING_CODE = "site_updating";
 export const DEFAULT_PAUSE_SECONDS = 180;
@@ -49,8 +50,7 @@ export function isPausableWriteRequest(req: Request): boolean {
   if (!p.startsWith("/api/") || p.startsWith("/api/internal/") || p.startsWith("/api/auth/")) return false;
   const auth = req.headers.authorization || "";
   if (auth.startsWith("Token ") || req.headers["x-debug-token"]) return true;
-  const mcpSecret = process.env.MCP_SERVER_SECRET || process.env.MCP_API_KEY || "";
-  return !!mcpSecret && auth === `Bearer ${mcpSecret}`;
+  return isMcpLoopbackRequest(req);
 }
 
 export function contentWritePauseMiddleware(req: Request, res: Response, next: NextFunction): void {

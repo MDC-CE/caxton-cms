@@ -4,6 +4,7 @@ import type { TwoColumnSection } from "@shared/schema";
 import { UniversalImage } from "@/components/UniversalImage";
 import { getIcon } from "@/lib/icons";
 import { cn } from "@/lib/utils";
+import { sanitizeHtmlForDisplay } from "@shared/dangerous-html";
 
 interface TwoColumnChecklistPanelProps {
   data: TwoColumnSection;
@@ -81,7 +82,7 @@ export default function TwoColumnChecklistPanel({ data }: TwoColumnChecklistPane
               )}
               style={delay(0)}
               data-testid="text-two-column-checklist-heading"
-              dangerouslySetInnerHTML={{ __html: headingHtml(right.heading, "heading_highlight" in right && typeof right.heading_highlight === "string" ? right.heading_highlight : undefined) }}
+              dangerouslySetInnerHTML={{ __html: sanitizeHtmlForDisplay(headingHtml(right.heading, "heading_highlight" in right && typeof right.heading_highlight === "string" ? right.heading_highlight : undefined)) }}
             />
           )}
           {right.description && (

@@ -16,6 +16,10 @@ on:
         description: "Skip content check: deploy even if server content could not be pushed to GitHub (copies are saved on the server first)"
         type: boolean
         default: false
+      skip_content_pull:
+        description: "Skip GitHub content pull: copy site_* from the live release instead (emergency when GITHUB_TOKEN cannot read the content repo)"
+        type: boolean
+        default: false
       skip_render_gate:
         description: "Skip page render check: go live even if many pages of a content type render empty (emergency only)"
         type: boolean
@@ -138,6 +142,7 @@ jobs:
           WEBSITE_RUNTIME_B64: ${{ env.WEBSITE_RUNTIME_B64 }}
           DEPLOY_SHA: ${{ github.sha }}
           SKIP_CONTENT_FLUSH: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_content_flush && '1' || '0' }}
+          SKIP_CONTENT_PULL: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_content_pull && '1' || '0' }}
           SKIP_RENDER_GATE: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_render_gate && '1' || '0' }}
           DEPLOY_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -171,6 +176,7 @@ jobs:
             printf 'export SIDEQUEST_SERVICE_NAME=%q\n' "caxton-sidequest"
             printf 'export HEALTH_PORT=%q\n' "5001"
             printf 'export SKIP_CONTENT_FLUSH=%q\n' "$SKIP_CONTENT_FLUSH"
+            printf 'export SKIP_CONTENT_PULL=%q\n' "$SKIP_CONTENT_PULL"
             printf 'export SKIP_RENDER_GATE=%q\n' "$SKIP_RENDER_GATE"
             printf 'export DEPLOY_RUN_URL=%q\n' "$DEPLOY_RUN_URL"
             cat <<'REMOTE'

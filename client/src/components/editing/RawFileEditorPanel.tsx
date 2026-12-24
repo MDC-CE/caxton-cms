@@ -93,7 +93,11 @@ export default function RawFileEditorPanel({ contentType, slug, locale, variantS
       try {
         setLoading(true);
         setError(null);
-        const res = await fetch(`/api/content/raw-file?contentType=${contentType}&slug=${slug}&locale=${locale}${variantSlug ? `&variantSlug=${encodeURIComponent(variantSlug)}` : ""}`);
+        const token = getDebugToken();
+        const res = await fetch(
+          `/api/content/raw-file?contentType=${contentType}&slug=${slug}&locale=${locale}${variantSlug ? `&variantSlug=${encodeURIComponent(variantSlug)}` : ""}`,
+          { headers: token ? { Authorization: `Token ${token}` } : {} },
+        );
         if (!res.ok) {
           setError("Could not load YAML files");
           return;

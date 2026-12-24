@@ -210,6 +210,7 @@ import {
   ValidationFixRunLogEntry,
   FixerItemStatus,
 } from "./_helpers";
+import { isMcpLoopbackRequest } from "../mcp-loopback-auth";
 import { child } from "../logger";
 import { getAuthSettings, isSignupConfigured } from "../settings";
 import { getDefaultContentRoot } from "../site-config";
@@ -253,9 +254,7 @@ export function registerAuthRoutes(app: Express): void {
     let resolvedUsername: string | null = username || null;
     let isMcpInternal = false;
 
-    // Support both MCP_SERVER_SECRET (new name) and MCP_API_KEY (legacy alias)
-    const mcpApiKey = process.env.MCP_SERVER_SECRET || process.env.MCP_API_KEY;
-    if (mcpApiKey && bearerToken === mcpApiKey) {
+    if (isMcpLoopbackRequest(req)) {
       isMcpInternal = true;
       // Trusted internal call from the MCP server — username must be supplied explicitly
       if (!resolvedUsername) {
@@ -345,12 +344,9 @@ export function registerAuthRoutes(app: Express): void {
       return;
     }
 
-    const authHeader = req.headers.authorization || "";
-    const bearerToken = authHeader.replace(/^Bearer\s+/i, "").trim();
-    const mcpApiKey = process.env.MCP_SERVER_SECRET || process.env.MCP_API_KEY;
     const isDevelopment = process.env.NODE_ENV !== "production";
     if (!isDevelopment) {
-      if (!mcpApiKey || bearerToken !== mcpApiKey) {
+      if (!isMcpLoopbackRequest(req)) {
         res.status(401).json({ error: "Authorization required" });
         return;
       }
@@ -384,12 +380,9 @@ export function registerAuthRoutes(app: Express): void {
       return;
     }
 
-    const authHeader = req.headers.authorization || "";
-    const bearerToken = authHeader.replace(/^Bearer\s+/i, "").trim();
-    const mcpApiKey = process.env.MCP_SERVER_SECRET || process.env.MCP_API_KEY;
     const isDevelopment = process.env.NODE_ENV !== "production";
     if (!isDevelopment) {
-      if (!mcpApiKey || bearerToken !== mcpApiKey) {
+      if (!isMcpLoopbackRequest(req)) {
         res.status(401).json({ error: "Authorization required" });
         return;
       }
@@ -502,8 +495,7 @@ export function registerAuthRoutes(app: Express): void {
 
     let resolvedUsername: string | null = username || null;
 
-    const mcpApiKey = process.env.MCP_SERVER_SECRET || process.env.MCP_API_KEY;
-    if (mcpApiKey && bearerToken === mcpApiKey) {
+    if (isMcpLoopbackRequest(req)) {
       if (!resolvedUsername) {
         res.status(400).json({ error: "username query parameter required when authenticating with the API key" });
         return;

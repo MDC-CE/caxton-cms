@@ -7,6 +7,7 @@ import yaml from "js-yaml";
 import { indexInFlightFor, indexItems } from "./vector-search";
 import { child } from "./logger";
 import { getSiteContextMap } from "./site-manager";
+import { CATALOG_SNAPSHOT_FILES, CATALOG_SYNC_AUTHOR, recordSystemWrites } from "./system-file-authors";
 import {
   CATALOG_CHUNKS_DB_NAME,
   CATALOG_DB_NAME,
@@ -190,6 +191,7 @@ export async function syncPlaygroundCatalog(): Promise<{
   const items = await fetchAllCatalog(baseUrl, token);
   const fetchedAt = new Date().toISOString();
   const written = writeCatalogSnapshot(site.contentRoot, items, fetchedAt);
+  await recordSystemWrites(site.contentRoot, CATALOG_SNAPSHOT_FILES, CATALOG_SYNC_AUTHOR);
 
   site.database.reload();
   for (const name of catalogDatabasesToRefresh()) {

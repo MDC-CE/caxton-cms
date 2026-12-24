@@ -41,6 +41,7 @@ import {
   rectSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { sanitizeHtmlForDisplay } from "@shared/dangerous-html";
 
 const iconMap: Record<string, React.ComponentType<{ className?: string }>> = {
   code: Code,
@@ -745,7 +746,7 @@ function EditableCardsPreview({
             )}
             <div
               className="text-center text-sm text-muted-foreground [&_a]:text-primary [&_a]:no-underline [&_a:hover]:underline"
-              dangerouslySetInnerHTML={{ __html: dropdown.footer.text || "<em>Empty footer</em>" }}
+              dangerouslySetInnerHTML={{ __html: sanitizeHtmlForDisplay(dropdown.footer.text || "<em>Empty footer</em>") }}
             />
           </div>
         )}

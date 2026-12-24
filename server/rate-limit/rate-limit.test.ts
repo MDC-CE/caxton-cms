@@ -97,9 +97,18 @@ describe("rateLimitIdentityKey", () => {
   it("uses mcp:anonymous for loopback without author", () => {
     process.env.MCP_SERVER_SECRET = "test-secret";
     const key = rateLimitIdentityKey(
-      mockReq({ headers: { authorization: "Bearer test-secret" } }),
+      mockReq({
+        headers: { authorization: "Bearer test-secret" },
+        socket: { remoteAddress: "127.0.0.1" } as Request["socket"],
+      }),
     );
     expect(key).toBe("mcp:anonymous");
+  });
+
+  it("buckets a remote caller holding the MCP secret by IP", () => {
+    process.env.MCP_SERVER_SECRET = "test-secret";
+    const key = rateLimitIdentityKey(mockReq({ headers: { authorization: "Bearer test-secret" } }));
+    expect(key).toBe("ip:203.0.113.1");
   });
 
   it("falls back to ip", () => {
