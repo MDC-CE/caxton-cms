@@ -18,6 +18,7 @@ import { HtmlDbReaderRebuildJob } from "./definitions/html-db-reader-rebuild";
 import { HtmlContentTypeListingRebuildJob } from "./definitions/html-content-type-listing-rebuild";
 import { PlaygroundCatalogPollJob } from "./definitions/playground-catalog-poll";
 import { PlaygroundFaqSyncJob } from "./definitions/playground-faq-sync";
+import { LumaEventsSyncJob } from "./definitions/luma-events-sync";
 import { HtmlContentTypeRebuildJob } from "./definitions/html-content-type-rebuild";
 import { LocalDatabaseRefreshJob } from "./definitions/local-database-refresh";
 import { VectorIndexSyncJob } from "./definitions/vector-index-sync";
@@ -49,6 +50,7 @@ export function registerAllJobs(): void {
   registerJobClass("html_content_type_listing_rebuild", HtmlContentTypeListingRebuildJob);
   registerJobClass("playground_catalog_poll", PlaygroundCatalogPollJob);
   registerJobClass("playground_faq_sync", PlaygroundFaqSyncJob);
+  registerJobClass("luma_events_sync", LumaEventsSyncJob);
   registerJobClass("html_content_type_rebuild", HtmlContentTypeRebuildJob);
   registerJobClass("local_database_refresh", LocalDatabaseRefreshJob);
   registerJobClass("vector_index_sync", VectorIndexSyncJob);

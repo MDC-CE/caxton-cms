@@ -157,3 +157,9 @@ export const PRICE_ROLE_LABELS: Record<PriceRole, string> = {
   monthly: "Monthly payment",
   other: "Other",
 };
+
+/** Text form of a stored value: strings stay as they are, money is formatted. */
+export function variableValueText(value: VariableValue | null | undefined): string | undefined {
+  if (value == null) return undefined;
+  return typeof value === "string" ? value : formatMoneyValue(value);
+}

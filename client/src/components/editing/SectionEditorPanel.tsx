@@ -9772,10 +9772,10 @@ export function SectionEditorPanel({
                           }
                           return;
                         }
-                        if (typeof value === "boolean") {
-                          updatePropertyWithValue(path, value);
-                        } else {
+                        if (typeof value === "string") {
                           updateProperty(path, value);
+                        } else {
+                          updatePropertyWithValue(path, value);
                         }
                       }}
                       onOverrideChange={(override) => {

@@ -118,7 +118,8 @@ import { runScan as runComponentInsightsScan, readInsightsFile, suggestNext as s
 import { validateFieldSource, validateFieldMapping, extractByDotPath } from "../../scripts/validation/shared/fieldMappingValidator";
 import { validateSectionOperations } from "../section-save-validation";
 import { evaluateEditTextLimits } from "../text-limits-edit";
-import { evaluateFactLiteralWarnings, type FactLiteralWarning } from "../fact-literals-edit";
+import { evaluateFactLiteralWarnings } from "../fact-literals-edit";
+import type { FactLiteralWarning } from "../fact-literals";
 import { buildEntryKey } from "../../scripts/validation/shared/entryKey";
 import { loadEntry } from "../entry-layer";
 import {

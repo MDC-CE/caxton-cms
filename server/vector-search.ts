@@ -777,7 +777,7 @@ export function indexItems(
 
 /**
  * Second pass: the same phrase, only against chunks of the codes the first pass returned.
- * The home search and the nightly description sync do not call this.
+ * The listings search calls it through catalog-second-pass; the nightly sync fills the chunks.
  */
 export async function searchChunks(
   query: string,
@@ -808,6 +808,8 @@ export async function searchChunks(
       };
     });
   } catch (err) {
+    // Before the first nightly chunk index the collection does not exist yet (SPEC-CAT2 E1).
+    if (isMissingCollectionError(err)) return [];
     log.error({ err }, "[vector-search] Chunk search failed");
     resetAvailabilityCache();
     return [];
