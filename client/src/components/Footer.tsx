@@ -33,7 +33,7 @@ interface FooterConfig {
   socials: FooterSocial[];
   legal_links: FooterLegalLink[];
   copyright_text: string;
-  subscribe_text: string;
+  subscribe_text?: string;
 }
 
 const socialIconMap: Record<string, typeof Linkedin> = {
@@ -96,6 +96,12 @@ export default function Footer({ menuId = "main-footer" }: FooterProps) {
     /^\d{4}\s*/,
     "",
   );
+  const subscribeText = config.subscribe_text?.trim() || "";
+  const socials = (config.socials ?? []).filter(
+    (social) => socialIconMap[social.icon],
+  );
+  // Without social links the "Subscribe" label points at nothing, so hide the whole block.
+  const showSocialBlock = socials.length > 0;
 
   return (
     <footer className="text-foreground" data-testid="section-global-footer">
@@ -111,36 +117,36 @@ export default function Footer({ menuId = "main-footer" }: FooterProps) {
               <img src={logoSrc} alt="4Geeks Academy" className="h-9" />
             )}
           </a>
-          {/* Without social links the "Subscribe" label points at nothing, so hide the whole block. */}
-          {config.socials?.length ? (
-          <div>
-            <p className="text-center mb-1">
-              {config.subscribe_text || "Subscribe for more"}
-            </p>
-            <div
-              className="flex items-center justify-center gap-3"
-              data-testid="footer-socials"
-            >
-              {config.socials?.map((social) => {
-                const Icon = socialIconMap[social.icon];
-                if (!Icon) return null;
-                return (
-                  <a
-                    key={social.name}
-                    href={social.link}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-foreground/70 hover:text-foreground transition-colors"
-                    data-testid={`link-social-${social.icon}`}
-                    aria-label={social.name}
-                  >
-                    <Icon className="h-6 w-6" />
-                  </a>
-                );
-              })}
+          {showSocialBlock && (
+            <div>
+              {subscribeText ? (
+                <p className="text-center mb-1">{subscribeText}</p>
+              ) : null}
+              {socials.length > 0 ? (
+                <div
+                  className="flex items-center justify-center gap-3"
+                  data-testid="footer-socials"
+                >
+                  {socials.map((social) => {
+                    const Icon = socialIconMap[social.icon];
+                    return (
+                      <a
+                        key={social.name}
+                        href={social.link}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-foreground/70 hover:text-foreground transition-colors"
+                        data-testid={`link-social-${social.icon}`}
+                        aria-label={social.name}
+                      >
+                        <Icon className="h-6 w-6" />
+                      </a>
+                    );
+                  })}
+                </div>
+              ) : null}
             </div>
-          </div>
-          ) : null}
+          )}
         </div>
         <div className="flex flex-col md:flex md:flex-row md:justify-between gap-8 md:gap-4">
           {config.columns?.map((column) => {

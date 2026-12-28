@@ -365,6 +365,7 @@ import {
   getReattachSectionLossPreview,
   ReattachRequiredFieldsError,
 } from "../shared-layout-detach";
+import { entryRefFailureMessage, resolveEntryRef } from "../entry-ref";
 import { resolveCommonTemplatePath } from "../shared-layout-paths";
 import {
   buildLocaleUnavailablePayload,
@@ -417,6 +418,7 @@ import {
 } from "./_helpers";
 import { api } from "../rate-limit/api.js";
 import { hydrateEntryForDelivery } from "../hydrate-entry-delivery";
+import { applySplitReadingLayoutRecipe } from "../split-reading-layout-recipe";
 import { child } from "../logger";
 const log = child({ module: "routes/content" });
 
@@ -1676,6 +1678,45 @@ export function registerContentRoutes(app: Express): void {
       res.status(500).json({ error: String(err) });
     }
   });
+
+  /**
+   * Preview/apply split reading layout recipe (fields + template article→CTA→article→CTA).
+   * Body: { confirm?: boolean, locales?: string[], mode?: "upgrade"|"insert", insertIndex?: number }
+   */
+  api.post(
+    app,
+    "/api/content-types/:type/split-reading-layout",
+    { rate: "staffWrite" },
+    async (req, res) => {
+      try {
+        const { type } = req.params;
+        const auth = await requireCapability(req, res, "content_types_manage", type);
+        if (!auth.authorized) return;
+        const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<
+          string,
+          unknown
+        >;
+        const result = applySplitReadingLayoutRecipe({
+          contentType: type,
+          contentRoot: ctRoot(res),
+          confirm: body.confirm === true,
+          locales: Array.isArray(body.locales)
+            ? body.locales.filter((l): l is string => typeof l === "string")
+            : undefined,
+          mode: body.mode === "insert" ? "insert" : "upgrade",
+          insertIndex: typeof body.insertIndex === "number" ? body.insertIndex : undefined,
+          author: auth.author || auth.username || "staff",
+        });
+        if (!result.ok) {
+          res.status(result.status).json(result);
+          return;
+        }
+        res.json(result);
+      } catch (err) {
+        res.status(500).json({ error: String(err) });
+      }
+    },
+  );
 
   /** Coverage of content-type schema_org_requirements (present / missing slugs). */
   app.get("/api/content-types/:type/schema-org-coverage", (req, res) => {
@@ -5634,13 +5675,23 @@ export function registerContentRoutes(app: Express): void {
         return;
       }
 
+      const entry = resolveEntryRef(getCI(res), { contentType: type, ref: slug });
+      if (!entry.ok) {
+        res.status(entry.reason === "ambiguous" ? 409 : 404).json({
+          error: entryRefFailureMessage(type, slug, entry),
+          code: entry.reason === "ambiguous" ? "ambiguous_slug" : "entry_not_found",
+        });
+        return;
+      }
+      const entryId = entry.entryId;
+
       const locales = Array.isArray(req.body?.locales)
         ? (req.body.locales as unknown[]).filter((l): l is string => typeof l === "string")
         : undefined;
 
       const result = detachEntry({
         contentType: type,
-        slug,
+        slug: entryId,
         contentRoot: getContentRoot(res),
         author: auth.author,
         locales,
@@ -5649,7 +5700,7 @@ export function registerContentRoutes(app: Express): void {
       getCI(res).refresh();
       invalidateContentCaches(type, getCI(res));
 
-      res.json({ ...result, success: true, detached: true });
+      res.json({ entryId, ...result, success: true, detached: true });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const status =
@@ -5681,11 +5732,21 @@ export function registerContentRoutes(app: Express): void {
         return;
       }
 
+      const entry = resolveEntryRef(getCI(res), { contentType: type, ref: slug });
+      if (!entry.ok) {
+        res.status(entry.reason === "ambiguous" ? 409 : 404).json({
+          error: entryRefFailureMessage(type, slug, entry),
+          code: entry.reason === "ambiguous" ? "ambiguous_slug" : "entry_not_found",
+        });
+        return;
+      }
+      const entryId = entry.entryId;
+
       const confirm = req.body?.confirm === true;
       try {
         const result = reattachEntry({
           contentType: type,
-          slug,
+          slug: entryId,
           contentRoot: getContentRoot(res),
           author: auth.author,
           confirm,
@@ -5694,7 +5755,7 @@ export function registerContentRoutes(app: Express): void {
         getCI(res).refresh();
         invalidateContentCaches(type, getCI(res));
 
-        res.json({ ...result, success: true, detached: false });
+        res.json({ entryId, ...result, success: true, detached: false });
       } catch (err) {
         if (err instanceof ReattachRequiredFieldsError) {
           res.status(400).json({
@@ -5731,18 +5792,28 @@ export function registerContentRoutes(app: Express): void {
         res.status(400).json({ error: `Unknown content type "${type}"` });
         return;
       }
+      const entry = resolveEntryRef(getCI(res), { contentType: type, ref: slug });
+      if (!entry.ok) {
+        res.status(entry.reason === "ambiguous" ? 409 : 404).json({
+          error: entryRefFailureMessage(type, slug, entry),
+          code: entry.reason === "ambiguous" ? "ambiguous_slug" : "entry_not_found",
+        });
+        return;
+      }
+      const entryId = entry.entryId;
       const root = getContentRoot(res);
       const shared = isSharedLayoutType(type, root);
-      const detached = shared ? isEntryDetached(type, slug, root) : false;
+      const detached = shared ? isEntryDetached(type, entryId, root) : false;
       const locale = normalizeLocale((req.query.locale as string) || "en");
       const payload: Record<string, unknown> = {
         isSharedLayout: shared,
         detached,
+        entryId,
       };
       if (shared && detached) {
         const preview = getReattachSectionLossPreview({
           contentType: type,
-          slug,
+          slug: entryId,
           locale,
           contentRoot: root,
         });

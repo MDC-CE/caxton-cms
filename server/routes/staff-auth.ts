@@ -19,6 +19,9 @@ import {
 import { getStaffGitHubLoginStatus } from "../staff-github-login";
 import { getSiteConfigs } from "../site-config";
 import { getAllUsers } from "../user-store";
+import { getBootstrapStatus, runUiBootstrap } from "../bootstrap-admin";
+import { setupStatusForApi } from "../setup-status";
+import { api } from "../rate-limit/api";
 
 const log = child({ module: "routes/staff-auth" });
 
@@ -113,6 +116,7 @@ export function appendQueryToReturnTo(
 export function registerStaffAuthRoutes(app: Express): void {
   app.get("/api/staff/auth/connectors", (_req, res) => {
     const github = getStaffGitHubLoginStatus();
+    const bootstrap = getBootstrapStatus();
     res.json({
       connectors: getAuthConnectors(),
       /** False on empty installs — MCP OAuth should offer token only (no GitHub yet). */
@@ -122,17 +126,91 @@ export function registerStaffAuthRoutes(app: Express): void {
       callbackUrl: github.callbackUrl,
       siteUrlLookSuspicious: github.siteUrlLookSuspicious,
       connectionTokenStaffAllowed: github.connectionTokenStaffAllowed,
+      bootstrapOpen: bootstrap.open,
+      hasExistingToken: bootstrap.hasExistingToken,
       education: {
-        summary:
-          "Staff sign-in uses an allowed login provider (GitHub today). Only pre-registered people (or the first admin on an empty install) get access. You need a verified email on that provider.",
+        summary: bootstrap.open
+          ? "This install has no admin yet. Become the first admin here (or sign in with GitHub). The first person to finish setup owns the install."
+          : "Staff sign-in uses an allowed login provider (GitHub today). Only pre-registered people (or the first admin on an empty install) get access. You need a verified email on that provider.",
         advanced: [
           "GitHub Connect on the sync chip is for content commits, not for signing in.",
-          github.connectionTokenStaffAllowed
-            ? "Paste a Weblify connection token (wfy_…) from the CLI, or a staff session token from another signed-in browser — not a GitHub or Breathecode token."
-            : "Paste a staff session token from another signed-in browser — not a GitHub, Breathecode, or Caxton connection token (connection tokens are local-dev only and disabled when GitHub login is active or in production).",
+          bootstrap.open
+            ? "First-writer wins on a public URL. After setup, bootstrap cannot reopen from the UI. Copy the connection token once for MCP if you need agents now — it is not shown again."
+            : github.connectionTokenStaffAllowed
+              ? "Paste a Weblify connection token (wfy_…) from the CLI, or a staff session token from another signed-in browser — not a GitHub or Breathecode token."
+              : "Paste a staff session token from another signed-in browser — not a GitHub, Breathecode, or Caxton connection token (connection tokens are local-dev only and disabled when GitHub login is active or in production).",
         ],
       },
     });
+  });
+
+  api.get(
+    app,
+    "/api/staff/auth/bootstrap-status",
+    { rate: "publicRead" },
+    (_req, res) => {
+      res.json(getBootstrapStatus());
+    },
+  );
+
+  api.get(app, "/api/public/setup-status", { rate: "publicRead" }, (_req, res) => {
+    res.json(setupStatusForApi());
+  });
+
+  api.post(app, "/api/staff/auth/bootstrap", { rate: "auth" }, async (req, res) => {
+    const modeRaw = typeof req.body?.mode === "string" ? req.body.mode.trim() : "";
+    const mode =
+      modeRaw === "use_existing" || modeRaw === "rotate" || modeRaw === "create"
+        ? modeRaw
+        : null;
+    if (!mode) {
+      res.status(400).json({
+        error: "mode must be create, use_existing, or rotate",
+        code: "bootstrap_bad_mode",
+      });
+      return;
+    }
+    const username = typeof req.body?.username === "string" ? req.body.username : undefined;
+    const siteName = typeof req.body?.siteName === "string" ? req.body.siteName : undefined;
+    const hostKey =
+      typeof req.body?.hostKey === "string"
+        ? req.body.hostKey
+        : typeof req.body?.domain === "string"
+          ? req.body.domain
+          : undefined;
+    const confirmHost = req.body?.confirmHost === true;
+    try {
+      const result = await runUiBootstrap({
+        mode,
+        username,
+        siteName,
+        hostKey,
+        confirmHost,
+      });
+      if (!result.ok) {
+        res.status(result.status).json({
+          error: result.error,
+          code: result.code,
+        });
+        return;
+      }
+      mintStaffSessionCookie(res, result.sessionToken, {
+        expiresAt: result.expiresAt,
+      });
+      res.json({
+        ok: true,
+        username: result.username,
+        token: result.token,
+        sessionToken: result.sessionToken,
+        expiresAt: result.expiresAt,
+        mcpHint: result.mcpHint,
+        setup: result.setup,
+        sealed: result.sealed,
+      });
+    } catch (error) {
+      log.error({ err: error }, "UI bootstrap failed");
+      res.status(500).json({ error: "Failed to finish first-admin setup" });
+    }
   });
 
   app.get("/api/staff/oauth/:provider/start", async (req, res) => {
@@ -278,33 +356,44 @@ export async function completeGitHubLogin(opts: {
   | { ok: false; code: string; error: string }
 > {
   const { admitStaff } = await import("../staff-admission");
-  const admitted = admitStaff(opts.identity);
-  if (!admitted.ok) return admitted;
-
-  const session = await createStaffSession(admitted.username);
-  const { setUserGitHubToken, verifyContentRepoWriteAccess } = await import(
-    "../github-user-tokens"
+  const { isBootstrapOpen, sealBootstrap, withBootstrapLock } = await import(
+    "../bootstrap-seal"
   );
-  await setUserGitHubToken(admitted.username, {
-    accessToken: opts.accessToken,
-    refreshToken: opts.refreshToken,
-    githubLogin: opts.identity.handle || admitted.username,
-    githubName: opts.identity.displayName,
-    githubEmail: opts.identity.primaryEmail,
-    expiresAt: Date.now() + opts.expiresIn * 1000,
-    connectedAt: new Date().toISOString(),
+
+  return withBootstrapLock(async () => {
+    const openBefore = isBootstrapOpen();
+    const admitted = admitStaff(opts.identity);
+    if (!admitted.ok) return admitted;
+
+    const session = await createStaffSession(admitted.username);
+    const { setUserGitHubToken, verifyContentRepoWriteAccess } = await import(
+      "../github-user-tokens"
+    );
+    await setUserGitHubToken(admitted.username, {
+      accessToken: opts.accessToken,
+      refreshToken: opts.refreshToken,
+      githubLogin: opts.identity.handle || admitted.username,
+      githubName: opts.identity.displayName,
+      githubEmail: opts.identity.primaryEmail,
+      expiresAt: Date.now() + opts.expiresIn * 1000,
+      connectedAt: new Date().toISOString(),
+    });
+
+    let writeWarning: string | undefined;
+    const writeCheck = await verifyContentRepoWriteAccess(opts.accessToken);
+    if (!writeCheck.ok) {
+      writeWarning = writeCheck.error;
+    }
+
+    if (openBefore) {
+      sealBootstrap("github-first-admin");
+    }
+
+    return {
+      ok: true,
+      username: admitted.username,
+      sessionToken: session.token,
+      writeWarning,
+    };
   });
-
-  let writeWarning: string | undefined;
-  const writeCheck = await verifyContentRepoWriteAccess(opts.accessToken);
-  if (!writeCheck.ok) {
-    writeWarning = writeCheck.error;
-  }
-
-  return {
-    ok: true,
-    username: admitted.username,
-    sessionToken: session.token,
-    writeWarning,
-  };
 }

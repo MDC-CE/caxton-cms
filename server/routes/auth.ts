@@ -165,6 +165,7 @@ import { resolveDynamicEntries } from "../dynamic-entries";
 import { getBaseUrl } from "../hreflang";
 import * as userStore from "../user-store";
 import type { CapabilityName } from "../user-store";
+import { formatStaffIntervenors } from "../staff-intervenors";
 import { allowedToolNames } from "@shared/mcp-tool-catalog";
 import {
   resolveOwnedStaffSession,
@@ -214,6 +215,8 @@ import { isMcpLoopbackRequest } from "../mcp-loopback-auth";
 import { child } from "../logger";
 import { getAuthSettings, isSignupConfigured } from "../settings";
 import { getDefaultContentRoot } from "../site-config";
+import { api } from "../rate-limit/api";
+import { grantFreePlanViaBag } from "../grant-free-plan";
 const log = child({ module: "routes/auth" });
 
 function getAuthContentRoot(res: Response): string {
@@ -334,6 +337,84 @@ export function registerAuthRoutes(app: Express): void {
     }
 
     res.json({ allowed: true });
+  });
+
+  /**
+   * MCP loopback: roles (+ holder_count) for a capability. Always roles_only —
+   * never returns holder names (org privilege map). Auth: MCP_SERVER_SECRET only.
+   */
+  app.get("/api/auth/capability-holders", async (req, res) => {
+    const { cap, contentType, database } = req.query as Record<string, string>;
+    if (!cap?.trim()) {
+      res.status(400).json({ error: "cap query parameter is required" });
+      return;
+    }
+
+    const authHeader = req.headers.authorization || "";
+    const bearerToken = authHeader.replace(/^Bearer\s+/i, "").trim();
+    const mcpApiKey = process.env.MCP_SERVER_SECRET || process.env.MCP_API_KEY;
+    if (!mcpApiKey || bearerToken !== mcpApiKey) {
+      res.status(401).json({ error: "MCP internal authorization required" });
+      return;
+    }
+
+    const firstCap = cap.split("|").map((p) => p.trim()).find(Boolean);
+    const scopeKind = firstCap ? userStore.getCapabilityScopeKind(firstCap) : "none";
+    const scope =
+      scopeKind === "databases"
+        ? database || undefined
+        : scopeKind === "content_types"
+          ? contentType || undefined
+          : undefined;
+
+    const payload = formatStaffIntervenors(cap, {
+      scope,
+      mode: "roles_only",
+    });
+    if (!payload) {
+      res.status(400).json({ error: `Unknown capability '${cap}'` });
+      return;
+    }
+    res.json(payload);
+  });
+
+  /**
+   * MCP loopback: roles (+ holder_count) for a capability. Always roles_only —
+   * never returns holder names (org privilege map). Auth: MCP_SERVER_SECRET only.
+   */
+  app.get("/api/auth/capability-holders", async (req, res) => {
+    const { cap, contentType, database } = req.query as Record<string, string>;
+    if (!cap?.trim()) {
+      res.status(400).json({ error: "cap query parameter is required" });
+      return;
+    }
+
+    const authHeader = req.headers.authorization || "";
+    const bearerToken = authHeader.replace(/^Bearer\s+/i, "").trim();
+    const mcpApiKey = process.env.MCP_SERVER_SECRET || process.env.MCP_API_KEY;
+    if (!mcpApiKey || bearerToken !== mcpApiKey) {
+      res.status(401).json({ error: "MCP internal authorization required" });
+      return;
+    }
+
+    const firstCap = cap.split("|").map((p) => p.trim()).find(Boolean);
+    const scopeKind = firstCap ? userStore.getCapabilityScopeKind(firstCap) : "none";
+    const scope =
+      scopeKind === "databases"
+        ? database || undefined
+        : scopeKind === "content_types"
+          ? contentType || undefined
+          : undefined;
+
+    const payload = formatStaffIntervenors(cap, {
+      scope,
+      mode: "roles_only",
+    });
+    if (!payload) {
+      res.status(400).json({ error: `Unknown capability '${cap}'` });
+      return;
+    }
+    res.json(payload);
   });
 
   /** Role metadata for OAuth consent (no membership check). Internal secret auth. */
@@ -750,6 +831,75 @@ export function registerAuthRoutes(app: Express): void {
     } catch (error) {
       log.error({ err: error }, "Signup proxy error:");
       res.status(502).json({ error: "Failed to reach signup service" });
+    }
+  });
+
+  // Free-plan grant after signup (checking → pay). Opt-in from LeadForm via grant_free_plan.
+  api.post(app, "/api/auth/grant-free-plan", { rate: "auth" }, async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization || "";
+      const token = authHeader.replace(/^(Token|Bearer)\s+/i, "").trim();
+      if (!token) {
+        res.status(401).json({ error: "Authorization required" });
+        return;
+      }
+
+      const body = (req.body ?? {}) as { plan?: unknown; country_code?: unknown };
+      const planSlug = typeof body.plan === "string" ? body.plan.trim() : "";
+      if (!planSlug) {
+        res.status(400).json({ error: "plan is required" });
+        return;
+      }
+
+      const auth = getAuthSettings(getAuthContentRoot(res));
+      const host = (auth.host || process.env.VITE_BREATHECODE_HOST || BREATHECODE_HOST || "").replace(
+        /\/$/,
+        "",
+      );
+      if (!host || !/^https?:\/\//i.test(host)) {
+        res.status(500).json({
+          error: "Auth host is not configured. Set auth.host in settings or VITE_BREATHECODE_HOST.",
+        });
+        return;
+      }
+
+      const sessionLocale = req.get("x-session-locale")?.trim();
+      const acceptLanguage =
+        sessionLocale === "en" || sessionLocale === "es" ? sessionLocale : "en";
+      const countryCode =
+        typeof body.country_code === "string" && body.country_code.trim()
+          ? body.country_code.trim()
+          : undefined;
+
+      const result = await grantFreePlanViaBag({
+        host,
+        token,
+        planSlug,
+        countryCode,
+        acceptLanguage,
+      });
+
+      if (!result.ok) {
+        log.warn(
+          { planSlug, status: result.status, slug: result.slug, error: result.error },
+          "[GrantFreePlan] failed",
+        );
+        res.status(result.status && result.status >= 400 ? result.status : 502).json({
+          error: result.error,
+          slug: result.slug,
+          details: result.details,
+        });
+        return;
+      }
+
+      res.json({
+        success: true,
+        already_subscribed: result.already_subscribed === true,
+        data: result.invoice ?? null,
+      });
+    } catch (error) {
+      log.error({ err: error }, "Grant free plan error:");
+      res.status(502).json({ error: "Failed to grant free plan" });
     }
   });
 

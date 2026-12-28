@@ -633,6 +633,88 @@ export function registerAdminRoutes(app: Express): void {
     }
   });
 
+  api.get(app, "/api/admin/durability", { rate: "staffWrite" }, async (req, res) => {
+    const auth = await requireStaffSession(req, res);
+    if (!auth.authorized) return;
+    const {
+      getDurabilityConfig,
+      getDurabilityStatus,
+      isSurviveRedeploysActive,
+    } = await import("../durability");
+    const { isEncryptedGcsAvailable } = await import("../encrypted-blob-store");
+    const site = typeof req.query.site === "string" ? req.query.site : undefined;
+    res.json({
+      config: getDurabilityConfig(),
+      status: getDurabilityStatus(site),
+      gcs_ready: isEncryptedGcsAvailable(),
+      active: isSurviveRedeploysActive(),
+    });
+  });
+
+  api.put(app, "/api/admin/durability", { rate: "staffWrite" }, async (req, res) => {
+    const auth = await requireMutatingStaff(req, res);
+    if (!auth.authorized) return;
+    const enabled = req.body?.surviveRedeploys === true;
+    try {
+      const { setSurviveRedeploys, getDurabilityStatus } = await import("../durability");
+      const config = setSurviveRedeploys(enabled);
+      res.json({
+        config,
+        status: getDurabilityStatus(),
+      });
+    } catch (error) {
+      const { getDurabilityStatus } = await import("../durability");
+      res.status(400).json({
+        error: error instanceof Error ? error.message : "Could not update Backup open work to cloud",
+        status: getDurabilityStatus(),
+      });
+    }
+  });
+
+  api.get(app, "/api/admin/durability/proposal-archives", { rate: "staffWrite" }, async (req, res) => {
+    const auth = await requireStaffSession(req, res);
+    if (!auth.authorized) return;
+    const site = typeof req.query.site === "string" ? req.query.site : "";
+    if (!site) {
+      res.status(400).json({ error: "site query required" });
+      return;
+    }
+    const { listProposalArchiveMonths, getDurabilityStatus, isSurviveRedeploysActive } =
+      await import("../durability");
+    if (!isSurviveRedeploysActive()) {
+      res.status(400).json({
+        error: "Backup open work to cloud is off",
+        status: getDurabilityStatus(site),
+      });
+      return;
+    }
+    const months = await listProposalArchiveMonths(site);
+    res.json({ site, months });
+  });
+
+  api.post(app, "/api/admin/durability/restore-proposal-history", { rate: "staffWrite" }, async (req, res) => {
+    const auth = await requireMutatingStaff(req, res);
+    if (!auth.authorized) return;
+    const site = typeof req.body?.site === "string" ? req.body.site : "";
+    const yearMonth = typeof req.body?.year_month === "string" ? req.body.year_month : "";
+    const confirm = req.body?.confirm === true || req.body?.confirm_restore_proposal_history === true;
+    if (!site || !yearMonth) {
+      res.status(400).json({ error: "site and year_month required" });
+      return;
+    }
+    try {
+      const { restoreProposalHistoryMonth, getDurabilityStatus } = await import("../durability");
+      const result = await restoreProposalHistoryMonth(site, yearMonth, { confirm });
+      res.json({ ...result, status: getDurabilityStatus(site) });
+    } catch (error) {
+      const { getDurabilityStatus } = await import("../durability");
+      res.status(400).json({
+        error: error instanceof Error ? error.message : "Restore failed",
+        status: getDurabilityStatus(site),
+      });
+    }
+  });
+
   app.get("/api/admin/sites-yml", async (req, res) => {
     const auth = await requireStaffSession(req, res);
     if (!auth.authorized) return;
@@ -1527,6 +1609,92 @@ export function registerAdminRoutes(app: Express): void {
     setTimeout(() => {
       triggerGracefulShutdown("ADMIN_HARD_RESTART");
     }, 250);
+  });
+
+  // ─── Caxton in-Droplet engine update (Marketplace / private Packer) ────────
+  async function requireCaxtonUpdateSteward(req: Request, res: Response) {
+    const auth = await requireStaffSession(req, res);
+    if (!auth.authorized) return auth;
+    const isDevelopment = process.env.NODE_ENV !== "production";
+    const enforceCapsInDev = process.env.ENFORCE_CAPS_IN_DEV === "1";
+    if (isDevelopment && !enforceCapsInDev) return auth;
+    const username = auth.username;
+    if (!username) {
+      res.status(403).json({ error: "Only stewards can update Caxton." });
+      return { ...auth, authorized: false as const };
+    }
+    const roles = userStore.getUserRoles(username);
+    if (!roles.includes("user_admin") && !roles.includes("platform_steward")) {
+      res.status(403).json({ error: "Only stewards can update Caxton." });
+      return { ...auth, authorized: false as const };
+    }
+    return auth;
+  }
+
+  api.get(app, "/api/admin/server/caxton-update", { rate: "staffWrite" }, async (req, res) => {
+    const auth = await requireCaxtonUpdateSteward(req, res);
+    if (!auth.authorized) return;
+    const { refreshLatestReleaseCheck, readUpdateState, isMarketplaceInstall } =
+      await import("../caxton-update");
+    if (!isMarketplaceInstall()) {
+      res.json({
+        marketplace: false,
+        layoutSupported: false,
+        runningVersion: null,
+        latestVersion: null,
+        updateAvailable: false,
+        checkError: null,
+        lastCheckedAt: null,
+        state: readUpdateState(),
+        rebuildSnapshotMessage: null,
+      });
+      return;
+    }
+    const { layout: layoutAfter, state } = await refreshLatestReleaseCheck();
+    const updateAvailable = Boolean(
+      layoutAfter.layoutSupported &&
+        state.latestVersion &&
+        !state.lastCheckError &&
+        state.latestVersion !== layoutAfter.runningVersion,
+    );
+    res.json({
+      marketplace: true,
+      layoutSupported: layoutAfter.layoutSupported,
+      runningVersion: layoutAfter.runningVersion,
+      previousVersion: layoutAfter.previousVersion,
+      latestVersion: state.latestVersion,
+      latestHtmlUrl: state.latestHtmlUrl,
+      updateAvailable,
+      checkError: state.lastCheckError,
+      lastCheckedAt: state.lastCheckedAt,
+      state,
+      rebuildSnapshotMessage: layoutAfter.layoutSupported
+        ? null
+        : "Rebuild from a new snapshot to enable updates. This install uses the old flat layout.",
+    });
+  });
+
+  api.get(app, "/api/admin/server/caxton-update/status", { rate: "staffWrite" }, async (req, res) => {
+    const auth = await requireCaxtonUpdateSteward(req, res);
+    if (!auth.authorized) return;
+    const { readUpdateState, inspectCaxtonLayout } = await import("../caxton-update");
+    res.json({ state: readUpdateState(), layout: inspectCaxtonLayout() });
+  });
+
+  api.post(app, "/api/admin/server/caxton-update", { rate: "staffWrite" }, async (req, res) => {
+    const auth = await requireCaxtonUpdateSteward(req, res);
+    if (!auth.authorized) return;
+    const { startCaxtonUpdateJob } = await import("../caxton-update");
+    const target =
+      typeof req.body?.version === "string" && req.body.version.trim()
+        ? req.body.version.trim()
+        : null;
+    const result = await startCaxtonUpdateJob({ targetVersion: target, author: auth.username });
+    if (!result.ok) {
+      res.status(result.status ?? 400).json({ ok: false, error: result.error });
+      return;
+    }
+    res.status(202).json({ ok: true, message: "Update started" });
   });
   // ──────────────────────────────────────────────────────────────────────────
 
@@ -2933,20 +3101,19 @@ export function registerAdminRoutes(app: Express): void {
   });
 
   // ============================================
-  // Qdrant / semantic search status
+  // Vector DB (embedded LanceDB) / semantic search status
   // ============================================
 
-  app.get("/api/admin/qdrant/status", async (req, res) => {
+  api.get(app, "/api/admin/vector-db/status", { rate: "staffWrite" }, async (req, res) => {
     try {
       const auth = await requireAdminAuth(req, res);
       if (!auth.authorized) return;
 
-      const { getStatus, siteCollectionName, legacyCollectionName } = await import("../vector-search");
+      const { getStatus, siteCollectionName } = await import("../vector-search");
       const { getAllJobStates, displayIndexStatus } = await import("../db-job-state");
+      const { countProposalsForSearch, proposalCollection } = await import("../content-proposals/service");
       const status = await getStatus();
-      const pointsByCollection = new Map(
-        status.collections.map((c) => [c.name, c.points_count]),
-      );
+      const rowsByCollection = new Map(status.collections.map((c) => [c.name, c.rows]));
       const contentRoot = getContentRoot(res);
       const jobStates = getAllJobStates(contentRoot);
       const dbm = getDB(res);
@@ -2961,14 +3128,9 @@ export function registerAdminRoutes(app: Express): void {
         const rawIndex = jobStates[name]?.index ?? { status: "idle" as const };
         const index = { ...rawIndex, status: displayIndexStatus(rawIndex, workerRunning) };
         const collection = siteCollectionName(contentRoot, name);
-        const legacy = legacyCollectionName(name);
         knownSiteCollections.add(collection);
         const ready = rawIndex.ready === true && rawIndex.collection === collection;
-        const served = ready ? collection : pointsByCollection.has(legacy) ? legacy : null;
-        if (semanticEnabled) {
-          inUse.add(collection);
-          if (!ready && served) inUse.add(served);
-        }
+        if (semanticEnabled) inUse.add(collection);
         return {
           name,
           label: config.name || name,
@@ -2976,40 +3138,52 @@ export function registerAdminRoutes(app: Express): void {
           fields,
           collection,
           ready,
-          served_collection: served,
-          collection_points: pointsByCollection.has(collection)
-            ? (pointsByCollection.get(collection) as number)
+          collection_rows: rowsByCollection.has(collection)
+            ? (rowsByCollection.get(collection) as number)
             : null,
           index,
         };
       });
-      // Collections of this site's databases that nothing searches (vector search turned off).
+      // Tables of this site's databases that nothing searches (vector search turned off).
       const unusedCollections = status.collections
         .map((c) => c.name)
         .filter((n) => knownSiteCollections.has(n) && !inUse.has(n));
+
+      const proposalSite = getContentRootName(res);
+      const proposalTable = proposalCollection(proposalSite);
+      let proposalCount: number | null = null;
+      try {
+        proposalCount = countProposalsForSearch(proposalSite);
+      } catch (err) {
+        log.warn({ err }, "[Vector DB Status GET] Could not count proposals");
+      }
 
       res.json({
         worker_running: workerRunning,
         unused_collections: unusedCollections,
         available: status.available,
-        url: status.url,
-        host: status.host,
-        port: status.port,
+        storage_path: status.storage_path,
         embedding_model: status.embedding_model,
         vector_size: status.vector_size,
         distance: status.distance,
         error: status.error,
+        error_reason: status.error_reason,
         embedder_loaded: status.embedder_loaded,
         collections: status.collections,
         databases,
+        proposal_index: {
+          collection: proposalTable,
+          rows: rowsByCollection.has(proposalTable) ? (rowsByCollection.get(proposalTable) as number) : null,
+          proposals: proposalCount,
+        },
       });
     } catch (err) {
-      log.error({ err }, "[Qdrant Status GET] Error:");
-      res.status(500).json({ error: "Failed to load Qdrant status" });
+      log.error({ err }, "[Vector DB Status GET] Error:");
+      res.status(500).json({ error: "Failed to load vector DB status" });
     }
   });
 
-  api.post(app, "/api/admin/qdrant/test", { rate: "staffWrite" }, async (req, res) => {
+  api.post(app, "/api/admin/vector-db/test", { rate: "staffWrite" }, async (req, res) => {
     try {
       const auth = await requireAdminAuth(req, res);
       if (!auth.authorized) return;
@@ -3018,26 +3192,25 @@ export function registerAdminRoutes(app: Express): void {
       const status = await getStatus();
       const payload = {
         ok: status.available,
-        host: status.host,
-        port: status.port,
-        url: status.url,
-        collections_count: status.collections.length,
+        storage_path: status.storage_path,
+        tables_count: status.collections.length,
         error: status.error || undefined,
+        error_reason: status.error_reason || undefined,
       };
       if (!status.available) {
         return res.status(400).json(payload);
       }
       res.json(payload);
     } catch (err) {
-      log.error({ err }, "[Qdrant Test POST] Error:");
+      log.error({ err }, "[Vector DB Test POST] Error:");
       res.status(500).json({
         ok: false,
-        error: err instanceof Error ? err.message : "Failed to test Qdrant connection",
+        error: err instanceof Error ? err.message : "Failed to check the vector store",
       });
     }
   });
 
-  api.post(app, "/api/admin/qdrant/rebuild/:name", { rate: "staffWrite" }, async (req, res) => {
+  api.post(app, "/api/admin/vector-db/rebuild/:name", { rate: "staffWrite" }, async (req, res) => {
     try {
       const auth = await requireAdminAuth(req, res);
       if (!auth.authorized) return;
@@ -3058,7 +3231,7 @@ export function registerAdminRoutes(app: Express): void {
         ...(result.deduped ? { already_queued: true } : {}),
       });
     } catch (err) {
-      log.error({ err }, "[Qdrant Rebuild POST] Error:");
+      log.error({ err }, "[Vector DB Rebuild POST] Error:");
       res.status(500).json({ error: err instanceof Error ? err.message : "Failed to queue rebuild" });
     }
   });
@@ -3504,6 +3677,70 @@ export function registerAdminRoutes(app: Express): void {
     } catch (err) {
       log.error({ err }, "[AI llm.yml PUT] Error:");
       res.status(500).json({ error: err instanceof Error ? err.message : "Failed to save llm.yml" });
+    }
+  });
+
+  api.get(app, "/api/admin/ai/chat-setup", { rate: "staffWrite" }, async (req, res) => {
+    try {
+      const auth = await requireAdminAuth(req, res);
+      if (!auth.authorized) return;
+
+      const conversationStore = await getConversationStore(res);
+      const knowledge = await conversationStore.getAllKnowledge();
+      const llmConfig = loadSiteLLMConfig(res);
+
+      const provider =
+        typeof llmConfig.provider === "object" && llmConfig.provider !== null
+          ? (llmConfig.provider as Record<string, string>)
+          : {};
+      const apiKeyEnv = provider.api_key_env || "OPENROUTER_API_KEY";
+      const { resolveApiKeyConfigured, buildChatSetupStatus } = await import("../ai/chat-setup-status");
+
+      const modelObj =
+        typeof llmConfig.model === "object" && llmConfig.model !== null
+          ? (llmConfig.model as Record<string, string>)
+          : null;
+      const modelDefault = modelObj
+        ? modelObj.default || ""
+        : typeof llmConfig.model === "string"
+          ? llmConfig.model
+          : "";
+      const modelChat = modelObj?.chat || "";
+
+      const chatBubble =
+        typeof llmConfig.chat_bubble === "object" && llmConfig.chat_bubble !== null
+          ? (llmConfig.chat_bubble as Record<string, unknown>)
+          : {};
+      const agentName =
+        typeof chatBubble.agent_name === "string" ? chatBubble.agent_name : "";
+
+      const customKnowledge = knowledge.custom_knowledge;
+      const customKnowledgeCount = Array.isArray(customKnowledge) ? customKnowledge.length : 0;
+
+      const status = buildChatSetupStatus({
+        apiKeyEnv,
+        apiKeyConfigured: resolveApiKeyConfigured(apiKeyEnv),
+        modelDefault,
+        modelChat,
+        agentName,
+        promptRole:
+          (typeof knowledge.prompt_role === "string" ? knowledge.prompt_role : "") ||
+          (typeof llmConfig.prompt_role === "string" ? llmConfig.prompt_role : ""),
+        promptPersonality:
+          (typeof knowledge.prompt_personality === "string" ? knowledge.prompt_personality : "") ||
+          (typeof llmConfig.prompt_personality === "string" ? llmConfig.prompt_personality : ""),
+        promptInstructions:
+          (typeof knowledge.prompt_instructions === "string" ? knowledge.prompt_instructions : "") ||
+          (typeof llmConfig.prompt_instructions === "string" ? llmConfig.prompt_instructions : ""),
+        systemPrompt:
+          typeof knowledge.system_prompt === "string" ? knowledge.system_prompt : null,
+        customKnowledgeCount,
+      });
+
+      res.json(status);
+    } catch (err) {
+      log.error({ err }, "[AI chat-setup GET] Error:");
+      res.status(500).json({ error: "Failed to load chat setup status" });
     }
   });
 
@@ -4055,33 +4292,12 @@ export function registerAdminRoutes(app: Express): void {
 
     const head = await publicPageHead(url, getCI(res), getDB(res), getContentRoot(res));
     const schemaHtml = head.schemaHtml;
-    const isBlogRoute = head.isBlogRoute;
     const contentRoot = getContentRoot(res);
     const { applyXRobotsTag } = await import("../settings");
     applyXRobotsTag(res, contentRoot, head.robotsDirective);
 
-    if (!schemaHtml && !isBlogRoute) {
-      return next();
-    }
-
     if (schemaHtml) {
       req.ssrSchemaHtml = schemaHtml;
-    }
-
-    if (isBlogRoute) {
-      const originalEnd = res.end.bind(res);
-      res.end = function (chunk?: any, ...args: any[]) {
-        const contentType = res.getHeader("content-type");
-        if (
-          contentType &&
-          typeof contentType === "string" &&
-          contentType.includes("text/html") &&
-          res.statusCode === 404
-        ) {
-          res.statusCode = 200;
-        }
-        return originalEnd(chunk, ...args);
-      } as typeof res.end;
     }
 
     next();

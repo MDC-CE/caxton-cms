@@ -1,5 +1,6 @@
 import "dotenv/config";
 import express, { type Request, Response, NextFunction } from "express";
+import { acceptsDeployHookToken } from "./deploy-hook-auth";
 import { registerRoutes, startBackgroundSync } from "./routes/index";
 import { setupVite, serveStatic, log } from "./vite";
 import { registerDevViteForHubRender } from "./render-hub-html";
@@ -459,6 +460,13 @@ app.use((req, res, next) => {
   const { contentWritePauseMiddleware } = await import("./content-write-pause");
   app.use(contentWritePauseMiddleware);
 
+  const {
+    marketplaceSetupMiddleware,
+    registerMarketplaceSetupRoutes,
+  } = await import("./marketplace-setup");
+  registerMarketplaceSetupRoutes(app);
+  app.use(marketplaceSetupMiddleware);
+
   const server = await registerRoutes(app);
 
   // Fallback redirects: only fire for URLs that would otherwise 404
@@ -472,9 +480,9 @@ app.use((req, res, next) => {
   app.post("/api/internal/html-cache/adopt", async (req, res) => {
     const addr = req.socket.remoteAddress || "";
     const loopback = addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
-    const secret = process.env.SESSION_SECRET || "";
     const header = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
-    if (!loopback || !secret || header !== `Bearer ${secret}`) {
+    const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+    if (!loopback || !acceptsDeployHookToken(token)) {
       res.status(403).json({ ok: false });
       return;
     }
@@ -494,9 +502,9 @@ app.use((req, res, next) => {
   app.post("/api/internal/content/requeue-dirties", async (req, res) => {
     const addr = req.socket.remoteAddress || "";
     const loopback = addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
-    const secret = process.env.SESSION_SECRET || "";
     const header = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
-    if (!loopback || !secret || header !== `Bearer ${secret}`) {
+    const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+    if (!loopback || !acceptsDeployHookToken(token)) {
       res.status(403).json({ ok: false });
       return;
     }
@@ -720,6 +728,9 @@ app.use((req, res, next) => {
 
     // All deferred background tasks fire here — server is already ready to handle requests.
     startEventWebhookDueScan();
+    void import("./durability")
+      .then(({ bootDurabilityPlane }) => bootDurabilityPlane())
+      .catch((err) => logger.warn({ err }, "failed to boot durability plane"));
     void import("./ads/lead-outbox")
       .then(({ startLeadOutboxScan }) => startLeadOutboxScan())
       .catch((err) => logger.warn({ err }, "failed to start lead outbox scan"));
@@ -814,6 +825,7 @@ app.use((req, res, next) => {
             startVectorIndexReconcile(() =>
               [...getSiteContextMap().values()].map((ctx) => ({
                 contentRoot: ctx.contentRoot,
+                site: ctx.contentRootName,
                 database: ctx.database,
               })),
             ),
@@ -831,9 +843,19 @@ app.use((req, res, next) => {
     startBackgroundSync().catch((err) => {
       logger.error({ err, worker: "SyncState" }, "failed to start background sync");
     });
-    loadUsersStateFromBucket().catch((err) => {
-      logger.error({ err, worker: "UserStore" }, "failed to load users state");
-    });
+    loadUsersStateFromBucket()
+      .then(async () => {
+        const {
+          clearBootstrapSealIfNoAdmin,
+          ensureBootstrapSealForExistingAdmins,
+        } = await import("./bootstrap-seal");
+        // Heal false seals (sealed + no admin) before sealing installs that already have admins.
+        clearBootstrapSealIfNoAdmin();
+        ensureBootstrapSealForExistingAdmins();
+      })
+      .catch((err) => {
+        logger.error({ err, worker: "UserStore" }, "failed to load users state");
+      });
     loadErrorLogIgnoreFromBucket().catch((err) => {
       logger.error({ err, worker: "ErrorLogIgnore" }, "failed to load error log ignore rules");
     });

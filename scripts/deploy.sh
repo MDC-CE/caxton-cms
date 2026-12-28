@@ -29,7 +29,7 @@
 # Optional: SKIP_CONTENT_PULL=1 (skip GitHub content:pull; copy site_* from the live release
 #   instead — emergency when GITHUB_TOKEN cannot read the content repo).
 # Optional: SKIP_RENDER_GATE=1 (go live even when the page render check fails; it still reports).
-# Optional: DEPLOY_RUN_URL (Actions run link stored with the render check result).
+# Optional: DEPLOY_RUN_URL (Actions run link stored in version.json + render check result).
 set -euo pipefail
 
 APP_ROOT="${APP_ROOT:-/opt/caxton}"
@@ -393,9 +393,14 @@ except ValueError:
 new_version = ".".join(parts)
 deployed_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 payload = {"version": new_version, "deployedAt": deployed_at}
+actions_url = (os.environ.get("DEPLOY_RUN_URL") or "").strip()
+if actions_url:
+    payload["actionsUrl"] = actions_url
 dest_path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
 print(
-    f"[deploy] version bumped: {version} → {new_version} (deployedAt={deployed_at})",
+    f"[deploy] version bumped: {version} → {new_version} (deployedAt={deployed_at}"
+    + (f", actionsUrl={actions_url}" if actions_url else "")
+    + ")",
     flush=True,
 )
 PY
@@ -416,7 +421,25 @@ copy_prior_env() {
   fi
 }
 
+# Vault mode: GitHub sent non-secret build vars in the clear (WEBSITE_VARS_B64) and
+# the secrets as age ciphertext (WEBSITE_SECRETS_ENC). The deployer only ever handles
+# ciphertext for the secrets; the dedicated website-decrypt account decrypts .env.age at
+# service start into /run/website/env. No plaintext .env is written in this mode.
+write_env_vault() {
+  # Logic lives in scripts/vault-write-env.sh (single source of truth shared with the
+  # vault self-test). The release tree is already materialized here (git archive at line
+  # ~235, before write_env at ~553), so the helper exists at this path.
+  # Invoke via `bash` so this does NOT depend on the extracted file carrying the +x bit
+  # (git archive preserves git's mode; a 100644 helper would otherwise fail with exit 126).
+  bash "$RELEASE/scripts/vault-write-env.sh" "$RELEASE"
+}
+
 write_env() {
+  # Vault mode is active only when GitHub packed the split blobs (AGE_RECIPIENT set).
+  if [[ -n "${WEBSITE_VARS_B64:-}" || -n "${WEBSITE_SECRETS_ENC:-}" ]]; then
+    write_env_vault
+    return
+  fi
   local dest="$RELEASE/.env"
   local b64="${WEBSITE_RUNTIME_B64:-}"
   if [[ -z "$b64" ]]; then
@@ -641,7 +664,7 @@ resume_live_writes() {
   local live secret
   [[ "$CONTENT_WRITES_PAUSED" == "1" ]] || return 0
   live="$(live_release_path)"
-  secret="$(env_value "$live/.env" SESSION_SECRET)"
+  secret="${DEPLOY_FLUSH_TOKEN:-$(env_value "$live/.env" SESSION_SECRET)}"
   curl -sS -m 20 -X POST -H "Authorization: Bearer $secret" \
     "$(live_server_url "$live")/api/internal/content/resume-writes" >/dev/null 2>&1 || true
   CONTENT_WRITES_PAUSED=0
@@ -673,7 +696,7 @@ content_flush_check() {
     echo "[deploy] content check ($phase): no live release, nothing to protect"
     return 0
   fi
-  secret="$(env_value "$live/.env" SESSION_SECRET)"
+  secret="${DEPLOY_FLUSH_TOKEN:-$(env_value "$live/.env" SESSION_SECRET)}"
   out="$(mktemp)"
   code="$(curl -sS -m 300 -o "$out" -w '%{http_code}' -X POST \
     -H 'Content-Type: application/json' -H "Authorization: Bearer $secret" \
@@ -735,16 +758,48 @@ cd "$RELEASE"
 unset NODE_ENV
 npm ci --include=dev
 ln -sfn "$(pwd)/shared" node_modules/@shared
-set -a
-# shellcheck disable=SC1091
-source .env
-set +a
+# The build/prerender below needs only a small, mostly non-secret slice of .env — NOT the
+# full secret surface. Verified consumers: vite (VITE_* ), prerender/sitemap (SITE_URL),
+# content:pull (GITHUB_TOKEN), logging (LOG_LEVEL), the Turnstile gate, and an optional
+# internal-API notify (SESSION_SECRET, skipped gracefully if absent). The content DB is
+# local SQLite/YAML (no DATABASE_URL). So we export an explicit allowlist instead of
+# `source .env`, keeping high-value runtime secrets (API keys, email, payments, MCP, DB
+# creds) out of the build environment. This is also a prerequisite for encrypting the
+# runtime .env later: the build must not depend on secrets that will no longer be present
+# in plaintext. GITHUB_TOKEN stays here until content:pull moves to CI; SESSION_SECRET
+# stays until a dedicated deploy token replaces it on the internal endpoints.
+if [[ -f "$RELEASE/.env.build" ]]; then
+  # Vault mode: non-secret build config comes from .env.build (GitHub variables, plaintext).
+  # Runtime secrets are in .env.age (encrypted) and are NOT read here. The only secret the
+  # build genuinely needs is GITHUB_TOKEN (content:pull) — a scoped content-repo credential,
+  # not a high-value runtime secret — which GitHub passes in the clear to this deploy step.
+  set -a
+  # shellcheck disable=SC1091
+  source "$RELEASE/.env.build"
+  set +a
+  # GITHUB_TOKEN already exported into the environment by the deploy step (build-time only).
+  if [[ -z "${TURNSTILE_SITE_KEY:-}" ]]; then
+    echo "ERROR: TURNSTILE_SITE_KEY is required (from .env.build)." >&2
+    exit 1
+  fi
+else
+  # Legacy mode: explicit allowlist from the plaintext .env. Keeps high-value runtime secrets
+  # (API keys, email, payments, MCP, DB creds) out of the build environment. GITHUB_TOKEN and
+  # SESSION_SECRET stay here only until the vault (.env.build/.env.age) is activated.
+  # PORT (health check) and PLAYGROUND_FAQS_URL (post-flip FAQ sync gate) are MDC additions.
+  for __k in VITE_BREATHECODE_HOST VITE_CACHE_DIR SITE_URL LOG_LEVEL GITHUB_TOKEN \
+             TURNSTILE_SITE_KEY TURNSTILE_SECRET_KEY SESSION_SECRET PORT PLAYGROUND_FAQS_URL; do
+    __v="$(env_value .env "$__k")"
+    [[ -n "$__v" ]] && export "$__k=$__v"
+  done
+  unset __k __v
+  if [[ -z "${TURNSTILE_SITE_KEY:-}" || -z "${TURNSTILE_SECRET_KEY:-}" ]]; then
+    echo "ERROR: TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY are required." >&2
+    exit 1
+  fi
+fi
 export HTML_CACHE_BUILD_ID="${HTML_CACHE_BUILD_ID:-$RELEASE_NAME}"
 HEALTH_PORT="${HEALTH_PORT:-${PORT:-5000}}"
-if [[ -z "${TURNSTILE_SITE_KEY:-}" || -z "${TURNSTILE_SECRET_KEY:-}" ]]; then
-  echo "ERROR: TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY are required." >&2
-  exit 1
-fi
 
 if [[ "$CONTENT_DISK_CHECK_PENDING" == "1" ]]; then
   content_disk_check pre-build || content_left_behind pre-build
@@ -814,11 +869,18 @@ ln -sfn "releases/$RELEASE_NAME" "$CURRENT_LINK"
 
 restart_website() {
   if systemctl cat "${SERVICE_NAME}.service" >/dev/null 2>/dev/null; then
+    # Clear any crash-loop "failed" latch before restarting: once the unit's StartLimit
+    # trips, systemd refuses further starts (including a rollback restart) until
+    # reset-failed. No-op when healthy; -n so a missing sudoers rule never blocks.
+    sudo -n systemctl reset-failed "$SERVICE_NAME" 2>/dev/null || true
+    # pm2-runtime under the service supervises web + MCP (semantic search is embedded
+    # LanceDB; a rolled-back pre-LanceDB release also starts Qdrant from .local/bin/qdrant)
     sudo systemctl restart "$SERVICE_NAME"
   else
     echo "[deploy] ${SERVICE_NAME}.service not installed — skip restart"
   fi
   if systemctl cat "${SIDEQUEST_SERVICE_NAME}.service" >/dev/null 2>/dev/null; then
+    sudo -n systemctl reset-failed "$SIDEQUEST_SERVICE_NAME" 2>/dev/null || true
     sudo systemctl restart "$SIDEQUEST_SERVICE_NAME"
   else
     echo "[deploy] ${SIDEQUEST_SERVICE_NAME}.service not installed — skip Sidequest restart (jobs will not run until enabled)"
@@ -877,11 +939,36 @@ if [[ -n "${PLAYGROUND_FAQS_URL:-}" ]]; then
     sleep 3
   done
   echo "[deploy] syncing playground FAQs"
-  if ! timeout 300 npx tsx scripts/sync-playground-faqs.ts; then
+  # The build env above is an allowlist; the FAQ sync needs the full runtime .env.
+  if ! (
+    if [[ -f .env ]]; then
+      set -a
+      # shellcheck disable=SC1091
+      source .env
+      set +a
+    fi
+    timeout 300 npx tsx scripts/sync-playground-faqs.ts
+  ); then
     echo "[deploy] WARNING: FAQ sync failed (non-fatal); the nightly job will retry" >&2
   fi
 else
   echo "[deploy] PLAYGROUND_FAQS_URL not set — skipping FAQ sync"
+fi
+
+# Optional Cloudflare edge purge (HTML CDN). Never fails the deploy.
+# Needs CLOUDFLARE_ZONE_ID + CLOUDFLARE_API_TOKEN with Zone → Cache Purge.
+# Token may be the same env used for Browser Rendering; grant purge on it when CF is enabled.
+if [[ -n "${CLOUDFLARE_ZONE_ID:-}" && -n "${CLOUDFLARE_API_TOKEN:-}" ]]; then
+  echo "[deploy] purging Cloudflare cache (zone ${CLOUDFLARE_ZONE_ID})"
+  if ! curl -fsS -X POST \
+    "https://api.cloudflare.com/client/v4/zones/${CLOUDFLARE_ZONE_ID}/purge_cache" \
+    -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+    -H "Content-Type: application/json" \
+    --data '{"purge_everything":true}' >/dev/null; then
+    echo "[deploy] WARNING: Cloudflare purge failed (release stays live)" >&2
+  fi
+else
+  echo "[deploy] skip Cloudflare purge (CLOUDFLARE_ZONE_ID / CLOUDFLARE_API_TOKEN unset)"
 fi
 
 echo "[deploy] pruning old releases (keep active + $KEEP_RELEASES others)"

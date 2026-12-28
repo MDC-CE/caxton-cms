@@ -30,6 +30,7 @@ import {
   isDraftEntry,
   listLiveLocales,
 } from "./draft-entry";
+import { diagnoseMissingVariant } from "./versioning/missing-variant";
 import { runInternalLinkGate } from "./internal-link-gate";
 import { runConsentGate } from "./consent-gate";
 import {
@@ -192,7 +193,7 @@ function internalLinkGateForWrite(opts: {
         success: false,
         error: res.failure.message,
         errorCode: res.failure.code,
-        brokenInternalLinks: res.failure.broken_internal_links,
+        brokenInternalLinks: res.failure.broken_internal_links ?? [],
         ...(res.warnings.length > 0 ? { linkWarnings: res.warnings } : {}),
       },
       linkWarnings: res.warnings,
@@ -236,6 +237,7 @@ import {
   isSharedLayoutType,
   isTemplateVersioningSlug,
   rejectAttachedStructuralEdit,
+  TEMPLATE_VERSIONING_SLUG,
 } from "./shared-layout-entry";
 import { abCheckPageLock } from "./ab-testing/state";
 import {
@@ -385,6 +387,31 @@ function getValueAtPath(obj: Record<string, unknown>, pathStr: string): unknown 
 }
 
 /** Persist path updates; identity fields keep YAML `null` (opt-out) instead of deleting the key. */
+/**
+ * When replacing the whole `meta` object, keep existing `redirects` unless the
+ * payload explicitly includes a `redirects` key (even `[]` = intentional clear).
+ */
+export function mergeMetaPreservingRedirects(
+  existingMeta: unknown,
+  incoming: unknown,
+): Record<string, unknown> {
+  const next =
+    incoming !== null && typeof incoming === "object" && !Array.isArray(incoming)
+      ? { ...(incoming as Record<string, unknown>) }
+      : {};
+  if (Object.prototype.hasOwnProperty.call(next, "redirects")) {
+    return next;
+  }
+  const prev =
+    existingMeta !== null && typeof existingMeta === "object" && !Array.isArray(existingMeta)
+      ? (existingMeta as Record<string, unknown>)
+      : null;
+  if (prev && Array.isArray(prev.redirects)) {
+    next.redirects = [...prev.redirects];
+  }
+  return next;
+}
+
 export function setValueAtPath(obj: Record<string, unknown>, pathStr: string, value: unknown): void {
   const parts = pathStr.replace(/\[(\d+)\]/g, ".$1").split(".");
   let current: Record<string, unknown> = obj;
@@ -412,6 +439,8 @@ export function setValueAtPath(obj: Record<string, unknown>, pathStr: string, va
       pathStr === "ecommerce_products");
   if (value === undefined || (value === null && !persistNull)) {
     delete current[lastPart];
+  } else if (pathStr === "meta") {
+    current[lastPart] = mergeMetaPreservingRedirects(current[lastPart], value);
   } else {
     current[lastPart] = value;
   }
@@ -946,11 +975,20 @@ export async function editContent(request: ContentEditRequest): Promise<{
         fallbackLocale: "",
       });
       if (!fs.existsSync(templateFilePath)) {
+        if (hasVariant && variant) {
+          const gone = diagnoseMissingVariant({
+            contentType,
+            // Template shells live at the type root (versioning slug), not the entry folder.
+            slug: TEMPLATE_VERSIONING_SLUG,
+            locale,
+            variant,
+            contentRoot,
+          });
+          return { success: false, error: gone.error, errorCode: gone.code };
+        }
         return {
           success: false,
-          error: hasVariant
-            ? `Template variant not found: ${folder}/${variantTemplateBasename(variant, locale)}`
-            : `Shared template not found: ${folder}/${liveTemplateBasename(locale)}`,
+          error: `Shared template not found: ${folder}/${liveTemplateBasename(locale)}`,
         };
       }
       const rawTemplate = fs.readFileSync(templateFilePath, "utf-8");
@@ -985,6 +1023,16 @@ export async function editContent(request: ContentEditRequest): Promise<{
 
     const { data: localeData, filePath, error: loadError, isSharedTemplate } = ci.loadLocaleData(contentType, slug, locale, variant, version);
     if (!localeData || loadError) {
+      if (hasVariant && variant) {
+        const gone = diagnoseMissingVariant({
+          contentType,
+          slug,
+          locale,
+          variant,
+          contentRoot,
+        });
+        return { success: false, error: gone.error, errorCode: gone.code };
+      }
       return { success: false, error: loadError || `Content file not found` };
     }
 
@@ -3184,8 +3232,16 @@ export async function checkSlugRename(
   if (!isValidType(contentType, ci.contentRoot)) {
     return { ok: false, statusCode: 400, code: "invalid_type", error: `Invalid type. Must be one of: ${getAllTypes(ci.contentRoot).join(", ")}` };
   }
-  if (!isSlug(newSlug)) {
-    return { ok: false, statusCode: 400, code: "invalid_slug", error: "Invalid slug format. Use lowercase letters, numbers, and hyphens only." };
+  const {
+    assertLocaleUrlAvailable,
+    assertNoRedirectConflict,
+    redirectPathsFromMeta,
+    resolveCurrentLocaleUrl,
+    validateLocaleUrlSlugFormat,
+  } = await import("./locale-url-slug.js");
+  const formatErr = validateLocaleUrlSlugFormat(newSlug);
+  if (formatErr) {
+    return { ok: false, statusCode: 400, code: "invalid_slug", error: formatErr };
   }
   if (isReservedTemplateVariantSlug(newSlug)) {
     return {
@@ -3195,10 +3251,6 @@ export async function checkSlugRename(
       error: 'Slug "template" and "single" are reserved for the shared-layout shell and cannot be used as entry slugs.',
     };
   }
-
-  const { assertLocaleUrlAvailable, assertNoRedirectConflict, redirectPathsFromMeta, resolveCurrentLocaleUrl } = await import(
-    "./locale-url-slug.js"
-  );
 
   const contentFolder = ci.getFolderName(contentType);
   const page = resolveEntryRef(ci, { contentType, ref: folderSlug });

@@ -127,6 +127,9 @@ export async function startServer(
       });
     }
   } else {
+    // cwd = PROJECT_ROOT so process.cwd()-based content paths and dotenv hit the site
+    // folder (npm link / npx from another directory). --tsconfig must point at the
+    // engine package so @shared/* and @/* aliases still resolve.
     const serverEntry = path.join(packageRoot, "server", "index.ts");
     // cwd stays projectRoot so dotenv/config and process.cwd()-based content
     // paths resolve to the site project. tsx must still read the engine
@@ -134,7 +137,7 @@ export async function startServer(
     const tsconfig = path.join(packageRoot, "tsconfig.json");
     const tsxBin = path.join(packageRoot, "node_modules", ".bin", "tsx");
     const runner = fs.existsSync(tsxBin) ? tsxBin : "npx";
-    const tsxArgs = ["--tsconfig", tsconfig];
+    const tsxArgs = fs.existsSync(tsconfig) ? ["--tsconfig", tsconfig] : [];
     // Vite/esbuild already stub site Zod when site_learning-mdc-edu is absent; tsx needs
     // the same remap or it loads site-component-schemas.ts → missing site_* paths.
     if (shouldUseSiteSchemaStub(projectRoot)) {

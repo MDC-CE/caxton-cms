@@ -17,6 +17,8 @@ export {
   type ProposalDeletion,
   type ProposalDeleteResult,
   PROPOSAL_CLAIM_TTL_MS,
+  PROPOSAL_REVIEW_REQUEST_COOLDOWN_MS,
+  REQUEST_REVIEW_READY_ATTENTION,
   MIN_BLOCKER_BODY,
   MIN_SUMMARY,
   MIN_REJECT_NOTE,
@@ -44,6 +46,14 @@ export {
   type ProposalAttention,
   type AcceptedEntry,
 } from "./service";
+export {
+  PROPOSAL_ID_PREFIX_MIN,
+  canPrefixResolveProposalId,
+  isFullProposalUuid,
+  normalizeProposalIdQuery,
+  type ProposalIdPrefixMatch,
+  type ProposalIdResolveResult,
+} from "./resolve-id";
 export {
   KPI_RETENTION_DAYS,
   KPI_CARD_STATUSES,

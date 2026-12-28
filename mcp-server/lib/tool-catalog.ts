@@ -1,5 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { isMcpMutatingTool } from "../../shared/agent-identity.js";
+import { isMcpContentWriteQuotaTool, isMcpMutatingTool } from "../../shared/agent-identity.js";
 import { getActiveMcpToken } from "./auth.js";
 import { assertMutatingAgentIdentity, extractToolArgs } from "./loopback.js";
 import { ENTRY_REF_TOOLS, wrapEntryRefTool } from "./entry-ref-mcp.js";
@@ -9,6 +9,18 @@ import {
   shouldDenyUnscopedMutating,
   shouldStripUnscopedMutating,
 } from "./role-connector-guide.js";
+import { denySetupIncompleteMutate } from "./setup-gate.js";
+import { resolveSiteContext } from "./content.js";
+import { siteFailResult } from "./entry-helpers.js";
+import {
+  checkContentWriteQuota,
+  consumeContentWriteQuota,
+} from "./content-write-quota.js";
+import {
+  consumeUnitsFromToolResult,
+  shouldChargeContentWriteQuota,
+  unitsForContentWritePreCheck,
+} from "./content-write-units.js";
 
 export {
   IDENTITY_TOOLS,
@@ -78,7 +90,45 @@ export function applyToolCatalogFilter(
           }
           const writeDenied = await denyMcpWriteDisabledMutate(name, token);
           if (writeDenied) return writeDenied;
-          return (handler as (...a: unknown[]) => unknown)(...args);
+
+          const setupDenied = denySetupIncompleteMutate(name);
+          if (setupDenied) return setupDenied;
+
+          let quotaSite: string | null = null;
+          let preCheckUnits = 1;
+          const chargeQuota =
+            isMcpContentWriteQuotaTool(name) && shouldChargeContentWriteQuota(name, toolArgs);
+          if (chargeQuota) {
+            const siteArg =
+              typeof toolArgs?.site === "string"
+                ? toolArgs.site
+                : typeof toolArgs?.domain === "string"
+                  ? toolArgs.domain
+                  : undefined;
+            const siteResult = resolveSiteContext(siteArg);
+            if (!siteResult.ok) {
+              return siteFailResult(siteResult.error, name, toolArgs);
+            }
+            quotaSite = siteResult.domain;
+            preCheckUnits = unitsForContentWritePreCheck(name, toolArgs);
+            const blocked = await checkContentWriteQuota({
+              tool: name,
+              site: quotaSite,
+              units: preCheckUnits,
+            });
+            if (blocked) return blocked;
+          }
+
+          const out = await (handler as (...a: unknown[]) => unknown)(...args);
+
+          if (chargeQuota && quotaSite) {
+            const consumeUnits = consumeUnitsFromToolResult(name, toolArgs, out, preCheckUnits);
+            if (consumeUnits != null && consumeUnits > 0) {
+              void consumeContentWriteQuota({ site: quotaSite, units: consumeUnits });
+            }
+          }
+
+          return out;
         };
         const next = [...rest];
         next[handlerIdx] = wrapped;

@@ -1,5 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import fs from "fs";
+import path from "path";
 import { checkCap, denyResponse } from "../lib/auth.js";
 import { allowedToolNames, hasCapAnyScope, type CatalogGrant } from "../lib/tool-catalog.js";
 import {
@@ -9,9 +11,17 @@ import {
   ROBOTS_CHANGE_ON_PUBLISH_CODE,
   ROBOTS_ON_PUBLISH_WARNINGS,
 } from "../lib/respond.js";
-import { loadContentTypes, resolveSiteContext } from "../lib/content.js";
+import { loadContentTypes, resolveSiteContext, safeLoad } from "../lib/content.js";
 import { buildLoopbackHeaders } from "../lib/loopback.js";
 import { SITE_PARAM_DESC, siteFailResult } from "../lib/entry-helpers.js";
+import {
+  articleLayoutModeRequiredResult,
+  parseArticleLayoutMode,
+  proposalIntroducesFirstArticle,
+} from "../lib/article-layout-mode-gate.js";
+import { getFolder } from "../../server/content-types.js";
+import { resolveTemplateLocalePath } from "../../server/shared-layout-paths.js";
+import { isTemplateVersioningSlug } from "@shared/sharedLayoutPaths";
 import {
   attentionPerspectiveFromGrants,
   clampProposalLimit,
@@ -50,6 +60,109 @@ function stripDecisionDebugFromPayload(data: Record<string, unknown>): Record<st
 }
 
 type AttachedCreateHint = { contentType: string; slug: string; locale: string };
+
+type ProposalEntryLike = {
+  contentType?: string;
+  slug?: string;
+  locale?: string;
+  updates?: Array<{ field_path?: string; value?: unknown }>;
+};
+
+/**
+ * One gate with add_section: proposals cannot silently introduce the first
+ * article on a shared template without article_layout_mode. Split must use
+ * add_section (recipe ensures fields); normal may proceed on the proposal.
+ */
+function gateProposalFirstArticleOnTemplate(opts: {
+  tool: "propose_change" | "update_proposal";
+  entries: ProposalEntryLike[] | undefined;
+  article_layout_mode: unknown;
+  contentPath: string;
+  site?: string;
+}): ReturnType<typeof articleLayoutModeRequiredResult> | ReturnType<typeof fail> | null {
+  if (!opts.entries?.length) return null;
+  const mode = parseArticleLayoutMode(opts.article_layout_mode);
+
+  for (const entry of opts.entries) {
+    if (!entry?.contentType || !entry.slug || !entry.locale) continue;
+    if (!isTemplateVersioningSlug(entry.slug)) continue;
+    const sectionsUpdate = entry.updates?.find((u) => u.field_path === "sections");
+    if (!sectionsUpdate) continue;
+
+    const folder = getFolder(entry.contentType, opts.contentPath);
+    if (!folder) continue;
+    const typeDir = path.join(opts.contentPath, folder);
+    const templatePath = resolveTemplateLocalePath(typeDir, entry.locale);
+    let liveSections: Array<Record<string, unknown>> = [];
+    if (fs.existsSync(templatePath)) {
+      const parsed = safeLoad(fs.readFileSync(templatePath, "utf-8")) || {};
+      if (Array.isArray(parsed.sections)) {
+        liveSections = parsed.sections as Array<Record<string, unknown>>;
+      }
+    }
+
+    if (
+      !proposalIntroducesFirstArticle({
+        isSharedTemplate: true,
+        liveSections,
+        proposedSections: sectionsUpdate.value,
+      })
+    ) {
+      continue;
+    }
+
+    if (!mode) {
+      return articleLayoutModeRequiredResult({
+        tool: opts.tool,
+        contentType: entry.contentType,
+        slug: entry.slug,
+        locale: entry.locale,
+        site: opts.site,
+        forProposal: true,
+        retryArgsBase: { entries: opts.entries },
+      });
+    }
+
+    if (mode === "split") {
+      return actionRequired(
+        {
+          success: false,
+          action_required: "article_layout_mode_use_add_section",
+          code: "article_layout_mode_use_add_section",
+          message:
+            "Split reading layout on a shared template must run via add_section with article_layout_mode: split (ensures fields + stamps the CTA sequence). Do not stage a bare first-article sections patch for split. Then use proposals for other template edits with confirm_affected_entries on apply.",
+          warnings: [
+            {
+              code: "article_layout_mode_use_add_section",
+              message:
+                "Split = recipe (fields + sequence). Proposals stay for subsequent template edits; apply still needs confirm_affected_entries.",
+            },
+          ],
+        },
+        [
+          {
+            tool: "add_section",
+            priority: "recommended",
+            reason: "Apply split reading layout recipe on the shared template.",
+            args_hint: {
+              contentType: entry.contentType,
+              slug: entry.slug,
+              locale: entry.locale,
+              article_layout_mode: "split",
+              section: { type: "article", content: "{{ entry.content }}" },
+              layout_target: "type_template",
+              confirm_layout_target: true,
+              confirm_live_edit: true,
+              ...(opts.site ? { site: opts.site } : {}),
+            },
+          },
+        ],
+      );
+    }
+    // mode === normal → allow proposal through
+  }
+  return null;
+}
 
 const ENTRY_UPDATE_SCHEMA = z.object({
   field_path: z.string(),
@@ -462,6 +575,30 @@ function followUpActionsFromWarnings(warnings: unknown): Array<{
   return out;
 }
 
+/** Detach / attached-structure handoffs may include staff_intervenors (names_allowed). */
+function structureIntervenorsFromDetails(details: Record<string, unknown>): {
+  ask_line?: string;
+  staff_summary_seed?: string;
+} {
+  const raw = details.staff_intervenors as
+    | {
+        ask_line?: string;
+        disclosure?: string;
+        holders?: Array<{ displayName?: string }>;
+      }
+    | undefined;
+  if (!raw?.ask_line) return {};
+  const names =
+    raw.disclosure === "names_allowed" && Array.isArray(raw.holders)
+      ? raw.holders.map((h) => h.displayName).filter(Boolean)
+      : [];
+  const staff_summary_seed =
+    names.length > 0
+      ? `${raw.ask_line} Detach this page from the shared blog template in the CMS, then the author can re-file the custom layout.`
+      : undefined;
+  return { ask_line: raw.ask_line, staff_summary_seed };
+}
+
 /** Shared error mapping for v1.0 draft-first codes (create + update). */
 function draftFirstFailure(
   data: Record<string, unknown>,
@@ -689,20 +826,51 @@ function draftFirstFailure(
           },
         ],
       });
-    case "attached_draft_structure":
+    case "attached_draft_structure": {
+      const handoff = structureIntervenorsFromDetails(details);
+      const reasonBase =
+        "Attached posts take field updates only (structure lives on the shared template). Drop sections/layout updates, or detach the page first.";
       return fail(String(data.error ?? code), {
         code,
+        details,
+        ...(handoff.ask_line
+          ? {
+              warnings: [
+                {
+                  code: "staff_intervenors",
+                  message: handoff.ask_line,
+                },
+              ],
+            }
+          : {}),
         next_actions: [
           {
             tool: ctx.tool,
-            reason: "Attached posts take field updates only (structure lives on the shared template). Drop sections/layout updates, or detach the page first.",
+            reason: handoff.ask_line ? `${reasonBase} ${handoff.ask_line}` : reasonBase,
             priority: "required",
             args_hint: ctx.tool === "update_proposal" ? { proposal_id: ctx.proposal_id, action: "revise_entries", ...siteArg } : { ...siteArg },
           },
+          ...(ctx.proposal_id && handoff.staff_summary_seed
+            ? [
+                {
+                  tool: "update_proposal" as const,
+                  reason: "If staff must detach first: add_blocker with a plain staff_summary naming who can help (see staff_intervenors).",
+                  priority: "recommended" as const,
+                  args_hint: {
+                    proposal_id: ctx.proposal_id,
+                    action: "add_blocker",
+                    staff_summary: handoff.staff_summary_seed,
+                    ...siteArg,
+                  },
+                },
+              ]
+            : []),
         ],
       });
+    }
     case DETACHED_NOT_SUPPORTED_CODE: {
       const onApply = ctx.tool === "update_proposal" && !!ctx.proposal_id && data.proposal != null;
+      const handoff = structureIntervenorsFromDetails(details);
       return fail(String(data.error ?? code), {
         code,
         details,
@@ -711,14 +879,17 @@ function draftFirstFailure(
             code: "nothing_written",
             message:
               "Proposals never change `detached` (stored in {slug}/_common.yml, every language). Nothing was saved or published. " +
-              "Supported detach path outside proposals: set_entry_attachment action detach + confirm (cap content_edit_structure) — it bakes the template into every live language first.",
+              "Supported detach path outside proposals: set_entry_attachment action detach + confirm (cap content_edit_structure) — it bakes the template into every live language first." +
+              (handoff.ask_line ? ` ${handoff.ask_line}` : ""),
           },
         ],
         next_actions: onApply
           ? [
               {
                 tool: "update_proposal",
-                reason: "The draft carries a detached change, which proposals cannot publish. Reject it (not implementable) so the author re-files without it.",
+                reason:
+                  "The draft carries a detached change, which proposals cannot publish. Reject it (not implementable) so the author re-files without it." +
+                  (handoff.ask_line ? ` ${handoff.ask_line}` : ""),
                 priority: "required",
                 args_hint: {
                   proposal_id: ctx.proposal_id,
@@ -1177,6 +1348,12 @@ export function registerProposalTools(
         "Edits implementing an idea: required when a slug update differs from the address the idea locked (accepted_entry.url_slug); reason min 40.",
       ),
       entries: z.array(ENTRY_INPUT_SCHEMA).optional(),
+      article_layout_mode: z
+        .enum(["normal", "split"])
+        .optional()
+        .describe(
+          'Required when a template entry\'s sections update would introduce the first article. "normal" allows the proposal; "split" must use add_section instead (recipe).',
+        ),
       site: z.string().optional().describe(SITE_PARAM_DESC),
     },
     async (args) => {
@@ -1184,6 +1361,14 @@ export function registerProposalTools(
       if (denied) return denied;
       const siteResult = resolveSiteContext(args.site);
       if (!siteResult.ok) return siteFailResult(siteResult.error);
+      const firstArticleGate = gateProposalFirstArticleOnTemplate({
+        tool: "propose_change",
+        entries: args.entries as ProposalEntryLike[] | undefined,
+        article_layout_mode: args.article_layout_mode,
+        contentPath: siteResult.contentPath,
+        site: args.site,
+      });
+      if (firstArticleGate) return firstArticleGate;
       try {
         const url = `http://127.0.0.1:${MAIN_SERVER_PORT}/api/admin/proposals`;
         const res = await fetch(url, {
@@ -1352,15 +1537,27 @@ export function registerProposalTools(
             });
           }
           if (data.code === "required_fields_missing" || data.code === "attached_sections_refused") {
+            const refusedDetails = (data.details ?? {}) as Record<string, unknown>;
+            const handoff =
+              data.code === "attached_sections_refused"
+                ? structureIntervenorsFromDetails(refusedDetails)
+                : {};
+            const refusedReason =
+              data.code === "attached_sections_refused"
+                ? "Drop sections[] updates. Attached posts take field updates only. The accepted idea still holds the slug."
+                : "Add the named required field updates and retry. The accepted idea still holds the slug. The proposal creates the draft — do not call create_entry.";
             return fail(String(data.error ?? data.code), {
               code: String(data.code),
+              ...(data.code === "attached_sections_refused" ? { details: refusedDetails } : {}),
+              ...(handoff.ask_line
+                ? {
+                    warnings: [{ code: "staff_intervenors", message: handoff.ask_line }],
+                  }
+                : {}),
               next_actions: [
                 {
                   tool: "propose_change",
-                  reason:
-                    data.code === "attached_sections_refused"
-                      ? "Drop sections[] updates. Attached posts take field updates only. The accepted idea still holds the slug."
-                      : "Add the named required field updates and retry. The accepted idea still holds the slug. The proposal creates the draft — do not call create_entry.",
+                  reason: handoff.ask_line ? `${refusedReason} ${handoff.ask_line}` : refusedReason,
                   priority: "required",
                   args_hint: {
                     implements_proposal_id: args.implements_proposal_id,
@@ -2405,6 +2602,12 @@ export function registerProposalTools(
         .describe(
           "For revise_entries: full replacement of pending/failed entries (done rows kept). 1.0: drafts this proposal created restart from today's live, then updates are written.",
         ),
+      article_layout_mode: z
+        .enum(["normal", "split"])
+        .optional()
+        .describe(
+          'For revise_entries when template sections would introduce the first article: "normal" allows; "split" must use add_section.',
+        ),
       review_situations: z
         .array(
           z.enum([
@@ -2495,6 +2698,16 @@ export function registerProposalTools(
       }
       const siteResult = resolveSiteContext(args.site);
       if (!siteResult.ok) return siteFailResult(siteResult.error);
+      if (args.action === "revise_entries") {
+        const firstArticleGate = gateProposalFirstArticleOnTemplate({
+          tool: "update_proposal",
+          entries: args.entries as ProposalEntryLike[] | undefined,
+          article_layout_mode: args.article_layout_mode,
+          contentPath: siteResult.contentPath,
+          site: args.site,
+        });
+        if (firstArticleGate) return firstArticleGate;
+      }
       try {
         const url = `http://127.0.0.1:${MAIN_SERVER_PORT}/api/admin/proposals/${encodeURIComponent(args.proposal_id)}/${encodeURIComponent(args.action)}`;
         const res = await fetch(url, {
@@ -3443,6 +3656,89 @@ export function registerProposalTools(
         });
       } catch (e) {
         return fail((e as Error).message, { code: "activity_unavailable" });
+      }
+    },
+  );
+
+  mcp.tool(
+    "restore_proposal_history",
+    "Load one month of older closed proposals from cloud archives (Backup open work to cloud). " +
+      "Browse-only: does not change live pages; revise/apply stay refused. " +
+      "Requires confirm_restore_proposal_history: true. Skip ids that already exist locally. " +
+      "Needs content_view, proposals_create, or proposals_review. Stress: skip (confirm-gated).",
+    {
+      year_month: z.string().describe("Archive month YYYY-MM"),
+      confirm_restore_proposal_history: z
+        .boolean()
+        .optional()
+        .describe("Required true after confirming with the user"),
+      site: z.string().optional().describe(SITE_PARAM_DESC),
+    },
+    async (args) => {
+      const denied = await requireProposeListCap(mcpToken, grants);
+      if (denied) return denied;
+      const siteResult = resolveSiteContext(args.site);
+      if (!siteResult.ok) return siteFailResult(siteResult.error, "restore_proposal_history", args);
+      if (args.confirm_restore_proposal_history !== true) {
+        return actionRequired({
+          action_required: "confirm_restore_proposal_history",
+          message:
+            "Ask the user which month of closed proposal history to load, then re-call with confirm_restore_proposal_history: true. Restored rows are browse-only.",
+          details: {
+            year_month: args.year_month,
+            hint: "list months via Cloud Sync / admin proposal-archives when needed",
+          },
+          next_actions: [
+            {
+              tool: "restore_proposal_history",
+              args: {
+                year_month: args.year_month,
+                confirm_restore_proposal_history: true,
+                site: args.site,
+              },
+              reason: "Confirm restore of that month's closed proposals",
+            },
+          ],
+        });
+      }
+      try {
+        const { restoreProposalHistoryMonth, getDurabilityStatus, listProposalArchiveMonths } =
+          await import("../../server/durability/index.js");
+        const result = await restoreProposalHistoryMonth(siteResult.contentFolder, args.year_month, {
+          confirm: true,
+        });
+        const months = await listProposalArchiveMonths(siteResult.contentFolder);
+        return ok({
+          ...result,
+          available_months: months,
+          durability: getDurabilityStatus(siteResult.contentFolder),
+          warnings: [
+            {
+              code: "restored_browse_only",
+              message:
+                "Imported closed proposals are read-only history. They do not change live YAML. Existing local ids were skipped.",
+            },
+          ],
+          side_effects: [
+            {
+              kind: "proposal_history_restored",
+              summary: `Imported ${result.imported} closed proposal(s) for ${result.year_month}; skipped ${result.skipped}.`,
+            },
+          ],
+          next_actions: [
+            {
+              tool: "list_proposals",
+              args: { site: args.site },
+              reason: "Browse restored closed proposals",
+            },
+          ],
+        });
+      } catch (e) {
+        const { getDurabilityStatus } = await import("../../server/durability/index.js");
+        return fail((e as Error).message, {
+          code: "restore_failed",
+          details: { durability: getDurabilityStatus(siteResult.contentFolder) },
+        });
       }
     },
   );

@@ -19,7 +19,7 @@ import { useVariableDefinitions, useVariableContext } from "@/hooks/useVariables
 import { resolveDeep } from "@/lib/variable-manager";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
-import LazyRender from "@/components/LazyRender";
+import DeferredSection from "@/components/DeferredSection";
 import MenuSlotPlaceholder from "@/components/editing/MenuSlotPlaceholder";
 import { MenuVisualContextProvider } from "@/contexts/MenuVisualContext";
 import { PageChromeProvider } from "@/contexts/PageChromeContext";
@@ -291,9 +291,9 @@ export default function DatabaseSinglePage({ contentType }: DatabaseSinglePagePr
         </MenuVisualContextProvider>
         <div className="group relative">
           {bottomMenuId && (
-            <LazyRender>
+            <DeferredSection>
               <Footer menuId={bottomMenuId} />
-            </LazyRender>
+            </DeferredSection>
           )}
           <MenuSlotPlaceholder
             position="bottom"

@@ -12,6 +12,7 @@ A multi-site, content-driven marketing platform: Vite + React (SSR), Express, YA
 - Skills: `.agents/skills/` (also linked at `.claude/skills`). Building a section component or variant, including from a picture: `.agents/skills/internal-new-component/SKILL.md`.
 - Design values: `design_guidelines.md` (pointer to the real sources).
 - MCP server conventions: `mcp-server/agent-conventions.md`; append `mcp-server/agent-changelog.yml` when MCP docs or tools change.
+- Customer-facing Caxton docs live in `mintlify-docs/` (Mintlify; Docs vs Advanced top tabs). Canonical: `https://caxton.alesanchezr.com`. Preview: `npm run docs:caxton`. Update those pages when setup or agent-connect UX changes (`.cursor/rules/caxton-product-docs-sync.mdc`).
 
 ## Hard rules
 
@@ -23,7 +24,20 @@ A multi-site, content-driven marketing platform: Vite + React (SSR), Express, YA
 - **`site_*` edits are pushed to the content repo in the same task**, with a commit SHA (`.cursor/rules/site-content-github.mdc`). App-repo commits only when the user asks.
 - **New API routes** use `api.*` with a rate policy (`.cursor/rules/api-rate-limits.mdc`).
 - **One-off production data fixes** are numbered migrations (`.cursor/rules/production-migrations.mdc`).
+- **Swarm skill packs** under `agent-skills/`: ready versions are immutable — bump `vX.Y`, catalog + instance pins, and `agent-skills/manifest.json` together (`.cursor/rules/agent-skills-versioning.mdc`). After deploy, steward Broadcast skills.
 - Do not start the dev server; ask the user to check the running app (`npm run dev`).
+
+## Cloud sessions (Grok Build / Claude Code remote)
+
+Real `site_*` content is **not** in this repo. In cloud VMs, link it from a sibling `website-content-folders` clone:
+
+```bash
+npm run cloud:content                      # latest content main
+npm run cloud:content -- --ref <sha>     # pin a past content commit
+npm run cloud:content -- --reset         # clean replica at that ref
+```
+
+After diagnosis, **choose where to PR**: engine → `website-v3`; content YAML → commit/push in the content clone and report `commitSha`; both → two deliveries. Never put `site_*` / `sites.yml` in an app PR. Full steward + agent how-to: [docs/cloud-agent-environments.md](docs/cloud-agent-environments.md).
 
 ## Checks
 
@@ -31,5 +45,6 @@ A multi-site, content-driven marketing platform: Vite + React (SSR), Express, YA
 npm run build
 npm test
 npm run check:section-spacing               # no outer vertical padding/margin in section variants
+npm run check:agent-skills                  # pins lockstep, frontmatter, content hashes
 npm run schema:sync -- --component=<type>   # after registry schema changes
 ```

@@ -6,6 +6,7 @@
 import fs from "fs";
 import path from "path";
 import yaml from "js-yaml";
+import { getProjectRoot, toContentRootName } from "@shared/paths";
 import { getSiteSqlite } from "../db";
 import { getSiteConfigs } from "../site-config";
 import { ensurePipelineDb } from "../pipeline-db/runner";
@@ -31,6 +32,8 @@ const log = child({ module: "event-webhooks" });
 export const EVENT_WEBHOOK_ALLOWLIST = [
   "proposal_created",
   "proposal_revised",
+  /** Staff UI “Ask for Review” — peer wake-up next to create/revise for discoverability. */
+  "proposal_review_requested",
   "proposal_applied_progress",
   "proposal_finished",
   "proposal_acknowledged",
@@ -55,6 +58,7 @@ export const EVENT_WEBHOOK_ALLOWLIST = [
   "entry_common_saved",
   "entry_locale_saved",
   "lead_delivery_failed",
+  "agent_skill_pins_changed",
 ] as const;
 
 export type EventWebhookAllowlistedType = (typeof EVENT_WEBHOOK_ALLOWLIST)[number];
@@ -162,6 +166,8 @@ export function filterKeysForEventType(eventType: string): readonly string[] {
   if (eventType.startsWith("proposal_")) return [...ALL_FILTER_KEYS];
   // No author, content type or locale on a lead delivery alert.
   if (eventType === "lead_delivery_failed") return [];
+  // Engine skill pin notify — no entry/proposal filters.
+  if (eventType === "agent_skill_pins_changed") return [];
   // The common file has no language. A locale filter on it never matches.
   if (eventType === "entry_common_saved") {
     return NON_PROPOSAL_FILTER_KEYS.filter((key) => key !== "locales" && key !== "exclude_locales");
@@ -771,6 +777,15 @@ function buildEventWebhookFilters(): Partial<
 
 /** One matcher per allowlisted type. `proposal_*` share `matchProposalEvent`; the rest share `matchEntryEvent`. */
 export const eventWebhookFilters = buildEventWebhookFilters();
+
+/** Parse one hook for upsert (CoS machine API or tests). */
+export function parseEventWebhookHook(
+  raw: unknown,
+  eventType: string,
+  seenIds: Set<string> = new Set(),
+): EventWebhookHook {
+  return parseHook(raw, eventType, seenIds);
+}
 
 function parseHook(raw: unknown, eventType: string, seenIds: Set<string>): EventWebhookHook {
   if (!raw || typeof raw !== "object") {
@@ -1453,6 +1468,7 @@ const WEBHOOK_PAYLOAD_PASSTHROUGH: Partial<Record<EventWebhookAllowlistedType, r
     "blocker_author",
     "blocker_author_actor_type",
   ],
+  proposal_review_requested: ["attention", "open_blocker_count", "kind", "blocker_id"],
   // No personal data: the CRM gets the lead; the alert only points at it.
   lead_delivery_failed: [
     "submission_id",
@@ -1932,14 +1948,14 @@ export function maybeEnqueueEventWebhook(
   }
 }
 
-/** Same derivation as site-manager (contentRootName = cwd-relative content folder). */
+/** Same derivation as site-manager (contentRootName relative to PROJECT_ROOT). */
 export function resolveContentRootForSite(site: string): string | null {
   try {
     for (const config of getSiteConfigs()) {
       const contentRoot = path.isAbsolute(config.contentFolder)
         ? config.contentFolder
-        : path.join(process.cwd(), config.contentFolder);
-      if (path.relative(process.cwd(), contentRoot) === site) return contentRoot;
+        : path.join(getProjectRoot(), config.contentFolder);
+      if (toContentRootName(contentRoot) === site) return contentRoot;
     }
   } catch (err) {
     log.warn({ err, site }, "[EventWebhooks] could not resolve content root");

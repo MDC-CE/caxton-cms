@@ -47,7 +47,7 @@ export function registerCatalogSyncRoutes(app: Express): void {
     if (!requireCatalogToken(req, res)) return;
     const job = getJobState(CATALOG_DESCRIPTIONS_DB_NAME);
     const status = await getStatus();
-    const points = status.collections.find((collection) => collection.name === CATALOG_DESCRIPTIONS_DB_NAME)?.points_count ?? null;
+    const points = status.collections.find((collection) => collection.name === CATALOG_DESCRIPTIONS_DB_NAME)?.rows ?? null;
     res.json({
       ok: true,
       qdrant: status.available,

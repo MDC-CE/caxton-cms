@@ -46,9 +46,9 @@ export interface DatabaseSearchResult {
 
 interface CacheRef {
   slug: string;
-  /** Row key from the site-scoped collection (vectorItemKey). */
+  /** Row key from the site-scoped table (vectorItemKey). */
   key?: string;
-  /** Row position; legacy (bare-name) collections only. */
+  /** Row position; only in cache entries written by the old Qdrant legacy collections. */
   _idx?: number;
   score: number;
   destiny_code?: string;
@@ -593,7 +593,7 @@ export async function searchDatabaseItems(
     if (!available) {
       fallbackReason = "vector_store_unavailable";
       fallbackMessage =
-        'Vector store (Qdrant) is unreachable. Search fell back to exact keyword matching — related words like "certificate" / "certification" will not match unless the exact substring appears.';
+        'Semantic search is off on this server (the vector store failed to load). Search fell back to exact keyword matching — related words like "certificate" / "certification" will not match unless the exact substring appears.';
     } else {
       // A partially built site-scoped collection is never searched: until the
       // first sync finishes, use the legacy collection or keyword matching.
@@ -687,8 +687,8 @@ export async function searchDatabaseItems(
       }
 
       fallbackReason = "semantic_index_empty";
-      fallbackMessage = collection
-        ? "Semantic index returned no results (collection may be empty). A background re-index is queued when it is missing. Until then, search uses exact keyword matching only."
+      fallbackMessage = siteReady
+        ? "Semantic index returned no results (the index may be empty). A background re-index is queued when it is missing. Until then, search uses exact keyword matching only."
         : "Semantic index is being built in the background. Until it finishes, search uses exact keyword matching only.";
     }
   }

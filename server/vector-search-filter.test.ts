@@ -22,13 +22,16 @@ describe("vector payload and chunk filter", () => {
     expect(vectorSearchFilter({
       locale: "en",
       destinyCodes: ["1170129", "CM000080"],
-    })).toEqual({
-      must: [
-        { key: "locale", match: { value: "en" } },
-        { key: "destiny_code", match: { any: ["1170129", "CM000080"] } },
-      ],
-    });
+    })).toBe("locale = 'en' AND destiny_code IN ('1170129', 'CM000080')");
+    expect(vectorSearchFilter({ kind: "course" })).toBe("kind = 'course'");
+    expect(vectorSearchFilter({ destinyCodes: ["  ", ""] })).toBeUndefined();
     expect(vectorSearchFilter({})).toBeUndefined();
+  });
+
+  it("escapes single quotes in filter values", () => {
+    expect(vectorSearchFilter({ locale: "e'n", destinyCodes: ["a'b"] })).toBe(
+      "locale = 'e''n' AND destiny_code IN ('a''b')",
+    );
   });
 
   it("does not search chunks when the first pass returned no codes", async () => {

@@ -91,7 +91,7 @@ Form / blog `call_to_action.tags` is an optional CRM tag string (comma-separated
 - Default webhook delivery is **strict** (await upstream; failure → form error). `webhook.fail_silently: true` is fire-and-forget.
 - `webhook.headers` — outbound headers (e.g. `Authorization: "Token {{ visitor.token }}"`). Replaces `use_visitor_token` / `auth_header`.
 
-## Blog `call_to_action`
+## Blog / shared-template primary + secondary CTAs
 
 Shared-layout blog CTAs bind copy + conversion/tags/success from the entry field `call_to_action` on `blog/template.{locale}.yml`:
 

@@ -366,7 +366,7 @@ async function maybeReindex(contentRoot: string, count: number): Promise<void> {
   if (!available) {
     const status = await getStatus();
     console.warn(
-      `[load-mdc-playground-faqs] Qdrant not available (${status.error || status.url}). Bank written (${count} rows); run with --reindex when Qdrant is up.`,
+      `[load-mdc-playground-faqs] Vector store not available (${status.error || status.storage_path}). Bank written (${count} rows); run with --reindex when it is back.`,
     );
     console.warn(
       `  POST /api/databases/${FAQ_DB}/reindex  or: npx tsx scripts/load-mdc-playground-faqs.ts --reindex`,

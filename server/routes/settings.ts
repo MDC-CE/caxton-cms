@@ -231,6 +231,7 @@ import {
   requireCapability,
   requireAnyCapability,
   requireMutatingStaff,
+  enterContentWriteContext,
   safeYamlLoad,
   safeYamlDump,
   resolveVariantAssignment,
@@ -328,23 +329,30 @@ function persistTrackingSettings(
 
 export function registerSettingsRoutes(app: Express): void {
   app.get("/api/version", (_req, res) => {
+    /** Fallback when version.json has no deploy run URL (local / older releases). */
+    const DEFAULT_ACTIONS_URL =
+      "https://github.com/breatheco-de/website-v3/actions/workflows/deploy-vps.yml";
     try {
       const versionPath = path.join(getPackageRoot(), "version.json");
       if (!fs.existsSync(versionPath)) {
-        res.json({ version: "1.0.0" });
+        res.json({ version: "1.0.0", actionsUrl: DEFAULT_ACTIONS_URL });
         return;
       }
       const content = fs.readFileSync(versionPath, "utf-8");
       const data = JSON.parse(content);
-      const payload: { version: string; deployedAt?: string } = {
+      const payload: { version: string; deployedAt?: string; actionsUrl: string } = {
         version: data.version || "1.0.0",
+        actionsUrl:
+          typeof data.actionsUrl === "string" && data.actionsUrl
+            ? data.actionsUrl
+            : DEFAULT_ACTIONS_URL,
       };
       if (typeof data.deployedAt === "string" && data.deployedAt) {
         payload.deployedAt = data.deployedAt;
       }
       res.json(payload);
     } catch {
-      res.json({ version: "1.0.0" });
+      res.json({ version: "1.0.0", actionsUrl: DEFAULT_ACTIONS_URL });
     }
   });
 
@@ -573,7 +581,10 @@ export function registerSettingsRoutes(app: Express): void {
     }
   });
 
-  app.put("/api/variables/:name", (req, res) => {
+  app.put("/api/variables/:name", async (req, res) => {
+    const auth = await requireMutatingStaff(req, res);
+    if (!auth.authorized) return;
+    if (auth.author) enterContentWriteContext({ author: auth.author });
     try {
       const { name } = req.params;
       const body = req.body;
@@ -707,7 +718,10 @@ export function registerSettingsRoutes(app: Express): void {
     }
   });
 
-  app.delete("/api/variables/:name", (req, res) => {
+  app.delete("/api/variables/:name", async (req, res) => {
+    const auth = await requireMutatingStaff(req, res);
+    if (!auth.authorized) return;
+    if (auth.author) enterContentWriteContext({ author: auth.author });
     try {
       const { name } = req.params;
       const body = req.body || {};
@@ -798,7 +812,10 @@ export function registerSettingsRoutes(app: Express): void {
     }
   });
 
-  app.post("/api/variables/:name/rename", (req, res) => {
+  app.post("/api/variables/:name/rename", async (req, res) => {
+    const auth = await requireMutatingStaff(req, res);
+    if (!auth.authorized) return;
+    if (auth.author) enterContentWriteContext({ author: auth.author });
     try {
       const { name: oldName } = req.params;
       const { newName, author } = req.body as { newName: string; author?: string };
@@ -886,7 +903,10 @@ export function registerSettingsRoutes(app: Express): void {
     }
   });
 
-  app.put("/api/settings/legal", (req, res) => {
+  app.put("/api/settings/legal", async (req, res) => {
+    const auth = await requireMutatingStaff(req, res);
+    if (!auth.authorized) return;
+    if (auth.author) enterContentWriteContext({ author: auth.author });
     try {
       const schema = z.object({
         legal_terms_url: z.string().optional(),

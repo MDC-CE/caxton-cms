@@ -29,7 +29,8 @@ export type SystemAlertCode =
   | "ab_check_failed"
   | "ab_check_inconclusive"
   | "render_gate_failed"
-  | "render_gate_skipped";
+  | "render_gate_skipped"
+  | "semantic_search_off";
 
 export interface SystemAlert {
   id: string;
@@ -159,9 +160,9 @@ function collectMcpAuthAlerts(isProduction: boolean): SystemAlert[] {
       id: "mcp_auth_key_missing",
       severity: "critical",
       code: "mcp_auth_key_missing",
-      title: "MCP OAuth will not survive redeploys",
+      title: "MCP login will not survive a new VPS",
       message:
-        "GCS_BUCKET_NAME is set but MCP_TOKEN_ENCRYPTION_KEY is missing. MCP auth blobs are not written to GCS. See docs/runbooks/mcp-oauth-persistence.md.",
+        "GCS_BUCKET_NAME is set but MCP_TOKEN_ENCRYPTION_KEY is missing. MCP auth blobs are not written to GCS (needed for Backup open work to cloud). See docs/runbooks/mcp-oauth-persistence.md.",
       actionHref,
       actionLabel,
     });
@@ -454,6 +455,12 @@ export async function collectSystemAlerts(): Promise<SystemAlert[]> {
     /* non-fatal */
   }
 
+  try {
+    alerts.push(...(await collectSemanticSearchAlerts()));
+  } catch {
+    /* non-fatal */
+  }
+
   const severityRank: Record<SystemAlertSeverity, number> = {
     critical: 0,
     warning: 1,
@@ -559,6 +566,42 @@ export async function collectRenderGateAlerts(
       code: "render_gate_skipped",
       title: "Deploy went live with the page render check skipped",
       message: `${parts.join(" ")} The check was overridden.${deploy}${run}`,
+    },
+  ];
+}
+
+export const SEMANTIC_SEARCH_OFF_MESSAGE =
+  "Semantic search is off on this server. Search still works with exact keywords, so FAQ and database matches are weaker until it is fixed.";
+
+const STORE_FAILURE_CAUSE: Record<string, string> = {
+  module_load: "the vector store engine failed to load on this server",
+  storage_not_writable: "the vector index folder is not writable",
+  open_failed: "the vector index could not be opened",
+};
+
+/** Warning while any site has semantic search turned on and the embedded vector store cannot load. Clears on its own. */
+export async function collectSemanticSearchAlerts(
+  sites: Array<{ database: { list(): Array<{ config: { vector_search?: { enabled?: boolean; fields?: string[] } } }> } }> =
+    Array.from(getSiteContextMap().values()),
+  vector?: Pick<typeof import("./vector-search"), "isAvailable" | "getUnavailableReason">,
+): Promise<SystemAlert[]> {
+  const inUse = sites.some((s) =>
+    s.database.list().some(({ config }) => config.vector_search?.enabled === true && (config.vector_search.fields?.length ?? 0) > 0),
+  );
+  if (!inUse) return [];
+  const store = vector ?? (await import("./vector-search"));
+  if (await store.isAvailable()) return [];
+  const failure = store.getUnavailableReason();
+  const cause = failure ? STORE_FAILURE_CAUSE[failure.reason] ?? failure.reason : null;
+  return [
+    {
+      id: "semantic_search_off",
+      severity: "warning",
+      code: "semantic_search_off",
+      title: "Semantic search is off",
+      message: `${SEMANTIC_SEARCH_OFF_MESSAGE}${cause ? ` Cause: ${cause}.` : ""}`,
+      actionHref: "/private/settings/ai/vector-db",
+      actionLabel: "Open Vector DB",
     },
   ];
 }

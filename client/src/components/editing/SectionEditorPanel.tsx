@@ -98,6 +98,8 @@ import {
 import { Checkbox } from "@/components/ui/checkbox";
 import { RichTextArea } from "./RichTextArea";
 import { MarkdownEditorField } from "./MarkdownEditorField";
+import type { MarkdownEntryFieldEditContext } from "./MarkdownEditorField";
+import { parseExactEntryMarkdownBinding } from "./markdownEntryBinding";
 import { SectionBindingDialog } from "./SectionBindingDialog";
 import { SectionYamlContentFields } from "./SectionYamlContentFields.tsx";
 import { LinkPicker } from "./LinkPicker";
@@ -214,6 +216,34 @@ function getValueAtFieldPath(obj: unknown, fieldPath: string): unknown {
   return current;
 }
 
+/** Context for MarkdownEditorField when the section can open the Fields pencil path. */
+function buildMarkdownEntryFieldEdit(
+  fieldValue: string,
+  opts: {
+    contentType?: string;
+    slug?: string;
+    locale?: string;
+    variant?: string;
+    singleEntry?: Record<string, unknown>;
+  },
+): MarkdownEntryFieldEditContext | undefined {
+  if (!opts.contentType || !opts.slug) return undefined;
+  const binding = parseExactEntryMarkdownBinding(fieldValue);
+  let resolvedPreview = "";
+  if (binding && opts.singleEntry) {
+    const raw = getValueAtFieldPath(opts.singleEntry, binding.fieldPath);
+    if (typeof raw === "string") resolvedPreview = raw;
+    else if (raw != null) resolvedPreview = String(raw);
+  }
+  return {
+    contentType: opts.contentType,
+    slug: opts.slug,
+    locale: opts.locale || "en",
+    variant: opts.variant,
+    resolvedPreview,
+  };
+}
+
 /** Collect dot-paths whose string leaves contain `{{ ... }}` (mirrors server extractVariableFields). */
 function collectTemplateExprPaths(
   obj: unknown,
@@ -311,6 +341,12 @@ import {
   DANGEROUS_HTML_CODE,
   DANGEROUS_HTML_STAFF_MESSAGE,
 } from "@shared/dangerous-html";
+import {
+  DRAFT_ALREADY_LIVE_CODE,
+  DRAFT_ALREADY_LIVE_STAFF_MESSAGE,
+  DRAFT_MISSING_CODE,
+  DRAFT_MISSING_STAFF_MESSAGE,
+} from "@shared/missing-variant";
 
 const TECHNICAL_SUFFIXES = new Set(["src", "url", "id", "href"]);
 const POSITIONAL_LABELS: Record<string, string> = {
@@ -2889,6 +2925,25 @@ export function SectionEditorPanel({
         return { success: false };
       } else if (result.code === DANGEROUS_HTML_CODE) {
         setSaveError(result.error || DANGEROUS_HTML_STAFF_MESSAGE);
+        return { success: false };
+      } else if (
+        result.code === DRAFT_ALREADY_LIVE_CODE ||
+        result.code === DRAFT_MISSING_CODE
+      ) {
+        const message =
+          result.error ||
+          (result.code === DRAFT_ALREADY_LIVE_CODE
+            ? DRAFT_ALREADY_LIVE_STAFF_MESSAGE
+            : DRAFT_MISSING_STAFF_MESSAGE);
+        setSaveError(message);
+        toast({
+          title:
+            result.code === DRAFT_ALREADY_LIVE_CODE
+              ? "Draft no longer available"
+              : "Draft not found",
+          description: message,
+          variant: "destructive",
+        });
         return { success: false };
       } else {
         setSaveError(result.error || "Failed to save changes");
@@ -6816,6 +6871,13 @@ export function SectionEditorPanel({
                         value={currentValue}
                         onChange={(md) => updateProperty(fieldPath, md)}
                         label={fieldLabel}
+                        entryFieldEdit={buildMarkdownEntryFieldEdit(currentValue, {
+                          contentType,
+                          slug,
+                          locale,
+                          variant,
+                          singleEntry,
+                        })}
                         {...(supportsArticleToc
                           ? {
                               showToc: showTocValue,
@@ -8928,6 +8990,13 @@ export function SectionEditorPanel({
                               value={currentValue}
                               onChange={(md) => handleChange(md)}
                               label={itemLabel}
+                              entryFieldEdit={buildMarkdownEntryFieldEdit(currentValue, {
+                                contentType,
+                                slug,
+                                locale,
+                                variant,
+                                singleEntry,
+                              })}
                               data-testid={`props-markdown-${arrayFieldLabel}-${index}`}
                             />
                           </div>

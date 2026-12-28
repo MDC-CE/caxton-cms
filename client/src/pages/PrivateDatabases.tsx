@@ -5686,7 +5686,7 @@ function DatabaseDetailView({ dbName }: { dbName: string }) {
                         const fallbackReason = semanticResults?.fallback_reason;
                         const fallbackLabel =
                           fallbackReason === "vector_store_unavailable"
-                            ? "Qdrant unreachable"
+                            ? "Semantic search off on this server"
                             : fallbackReason === "semantic_index_empty"
                               ? "Index empty / not built"
                               : "Semantic failed";
@@ -5733,7 +5733,7 @@ function DatabaseDetailView({ dbName }: { dbName: string }) {
                                   </p>
                                   {fallbackReason === "vector_store_unavailable" && (
                                     <p className="text-muted-foreground">
-                                      Check that Qdrant is running and <code className="bg-muted px-1 rounded font-mono">QDRANT_URL</code> is correct, then retry search.
+                                      Open <a href="/private/settings/ai/vector-db" className="underline text-foreground">Settings → AI → Vector DB</a> to see why, then retry search.
                                     </p>
                                   )}
                                   {fallbackReason === "semantic_index_empty" && (
@@ -5978,7 +5978,7 @@ function DatabaseDetailView({ dbName }: { dbName: string }) {
                             data-testid={`th-sort-${col}`}
                             title={
                               col === "score"
-                                ? "Qdrant cosine similarity (higher = closer meaning)"
+                                ? "Cosine similarity (higher = closer meaning)"
                                 : undefined
                             }
                           >

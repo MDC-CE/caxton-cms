@@ -26,17 +26,24 @@ import {
   computeFileSha,
   type PendingChange,
 } from './sync-state';
+import { getProjectRoot, toContentRootName } from "@shared/paths";
 import { child } from "./logger";
 import type { ContentIndex } from "./content-index";
 import { isSharedTemplateBasename } from "./shared-layout-paths";
-import { getDefaultContentFolder, getDefaultContentRoot } from "./site-config";
+import { getDefaultContentFolder, getDefaultContentRoot, getWebhookOwnerContentRoot } from "./site-config";
 import {
   contentFolderFromRegistryPath,
   isComponentRegistryContentPath,
   mirrorComponentRegistryToPersistent,
   mirrorComponentRegistryToPersistentForFile,
 } from "./component-registry-persistent";
+import {
+  assertSafeContentPath,
+  isSafeContentPath,
+  UnsafeContentPathError,
+} from "./safe-content-path";
 const log = child({ module: "github" });
+export { UnsafeContentPathError };
 
 /**
  * Public URLs of entries that still use a shared template present in a pull.
@@ -1931,6 +1938,21 @@ export async function ensureWebhook(opts?: { repoUrl?: string; contentRoot?: str
 
   const webhookUrl = `${baseUrl!}/api/github/webhook`;
 
+  // One secret per repo: when several sites share a content repo, only the
+  // owning site (first in sites.yml order) registers and updates the hook. The
+  // siblings no-op here and reuse the owner's secret at verification time, so
+  // they stop overwriting each other's secret — and GitHub's live hook — on
+  // every startup. opts.contentRoot is always set in multi-site setups; when it
+  // is absent (single-site / default) there is nothing to share, so we proceed.
+  const ownerContentRoot = getWebhookOwnerContentRoot(opts?.repoUrl);
+  if (opts?.contentRoot && ownerContentRoot && ownerContentRoot !== opts.contentRoot) {
+    logSync(
+      'WEBHOOK',
+      `Webhook for this repo is owned by ${ownerContentRoot}; ${opts.contentRoot} reuses its secret (skipping registration).`,
+    );
+    return;
+  }
+
   try {
     const { getWebhookInfo, setWebhookInfo, clearWebhookInfo } = await import("./sync-state");
     const cr = opts?.contentRoot;
@@ -2184,6 +2206,20 @@ export async function forceResetWebhook(opts?: {
     const { logSync } = await import("./sync-log");
     const { clearWebhookInfo, getWebhookInfo } = await import("./sync-state");
 
+    // One secret per repo: the hook is owned by a single content-root. Re-register
+    // under the owner no matter which site triggered the reset, so the fresh
+    // secret lands where verification reads it. Drop any stale secret left in the
+    // caller's own (non-owner) state so no zombie secret survives the reset.
+    const ownerContentRoot = getWebhookOwnerContentRoot(opts?.repoUrl);
+    const effectiveContentRoot = ownerContentRoot ?? opts?.contentRoot;
+    if (ownerContentRoot && opts?.contentRoot && ownerContentRoot !== opts.contentRoot) {
+      clearWebhookInfo(opts.contentRoot);
+      logSync(
+        "WEBHOOK",
+        `Force reset: repo is owned by ${ownerContentRoot}; re-registering there (cleared stale secret on ${opts.contentRoot}).`,
+      );
+    }
+
     const deletedIds: number[] = [];
     try {
       const response = await fetch(
@@ -2224,10 +2260,10 @@ export async function forceResetWebhook(opts?: {
       return { success: false, message: `Failed to delete existing webhooks: ${msg}`, deletedIds };
     }
 
-    clearWebhookInfo(opts?.contentRoot);
-    await ensureWebhook({ repoUrl: opts?.repoUrl, contentRoot: opts?.contentRoot });
+    clearWebhookInfo(effectiveContentRoot);
+    await ensureWebhook({ repoUrl: opts?.repoUrl, contentRoot: effectiveContentRoot });
 
-    const info = getWebhookInfo(opts?.contentRoot);
+    const info = getWebhookInfo(effectiveContentRoot);
     if (!info) {
       return {
         success: false,
@@ -2364,6 +2400,9 @@ export async function pullSingleFile(
   success: boolean;
   error?: string;
 }> {
+  if (!isSafeContentPath(filePath)) {
+    return { success: false, error: "Access denied: path is outside site content folders" };
+  }
   // Per-file ops: path owns the site (localhost may resolve to the wrong domain).
   const { getSiteConfigs } = await import("./site-config");
   const matchedSite = getSiteConfigs().find((site) => {
@@ -2486,6 +2525,9 @@ export async function commitSingleFile(options: {
   error?: string;
   errorCode?: string;
 }> {
+  if (!isSafeContentPath(options.filePath)) {
+    return { success: false, error: "Access denied: path is outside site content folders" };
+  }
   // Per-file ops: path owns the site (localhost may resolve to the wrong domain).
   const { getSiteConfigs } = await import("./site-config");
   const matchedSite = getSiteConfigs().find((site) => {
@@ -2598,10 +2640,49 @@ export async function commitSingleFile(options: {
 }
 
 /**
- * Get file status comparing local vs remote.
- * Local disk reads are limited to paths under configured content roots.
+ * Reject path traversal / absolute paths and require the path to stay under the
+ * site content folder (e.g. site_4geeks-com/...). Used by file-status and similar.
  */
-export async function getRemoteFileStatus(filePath: string): Promise<{
+export function assertSafeContentRelativePath(
+  filePath: unknown,
+  contentRootName: string,
+): { ok: true; normalized: string } | { ok: false; error: string } {
+  if (!filePath || typeof filePath !== "string") {
+    return { ok: false, error: "Missing file parameter" };
+  }
+  const normalized = filePath.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (
+    /[;&|`$<>]/.test(normalized) ||
+    normalized.split("/").includes("..") ||
+    path.isAbsolute(filePath) ||
+    path.isAbsolute(normalized) ||
+    normalized.startsWith("~")
+  ) {
+    return { ok: false, error: "Invalid file path" };
+  }
+  const root = contentRootName.replace(/\/+$/, "");
+  if (!root) {
+    return { ok: false, error: "contentRoot is required" };
+  }
+  if (normalized !== root && !normalized.startsWith(`${root}/`)) {
+    return { ok: false, error: "File must be inside this site's content folder" };
+  }
+  const cwd = process.cwd();
+  const full = path.resolve(cwd, normalized);
+  const rootAbs = path.resolve(cwd, root);
+  if (full !== rootAbs && !full.startsWith(rootAbs + path.sep)) {
+    return { ok: false, error: "Invalid file path" };
+  }
+  return { ok: true, normalized };
+}
+
+/**
+ * Get file status comparing local vs remote
+ */
+export async function getRemoteFileStatus(
+  filePath: string,
+  opts?: { contentRoot?: string },
+): Promise<{
   exists: boolean;
   localSha: string | null;
   remoteSha: string | null;
@@ -2614,6 +2695,23 @@ export async function getRemoteFileStatus(filePath: string): Promise<{
   if (!isPathUnderContentRoots(filePath)) {
     throw new Error("Invalid file path");
   }
+
+  const { getSiteConfigs } = await import("./site-config");
+  const contentRoot =
+    opts?.contentRoot ||
+    getSiteConfigs().find((site) => {
+      const prefix = site.contentFolder.replace(/\/$/, "") + "/";
+      return filePath.startsWith(prefix) || filePath === site.contentFolder;
+    })?.contentFolder;
+
+  if (!contentRoot) {
+    throw new Error("File must be inside a known site content folder");
+  }
+  const safe = assertSafeContentRelativePath(filePath, contentRoot);
+  if (!safe.ok) {
+    throw new Error(safe.error);
+  }
+  filePath = safe.normalized;
 
   const { getFileStatus, computeFileSha } = await import("./sync-state");
   const localStatus = getFileStatus(filePath);
@@ -2746,7 +2844,7 @@ function emptyBootstrapState(): BootstrapState {
 /** Normalize contentRoot to a stable map key (relative content folder name). */
 function bootstrapStateKey(contentRoot?: string): string {
   if (!contentRoot) return getDefaultContentFolder();
-  return (path.isAbsolute(contentRoot) ? path.relative(process.cwd(), contentRoot) : contentRoot)
+  return toContentRootName(contentRoot)
     .replace(/\\/g, '/')
     .replace(/^\/|\/$/g, '');
 }
@@ -2821,9 +2919,9 @@ export function getBootstrapCompleteFlagPath(): string {
 
 function bootstrapFlagPath(contentRoot?: string): string {
   const folder = contentRoot
-    ? (path.isAbsolute(contentRoot) ? path.relative(process.cwd(), contentRoot) : contentRoot)
+    ? toContentRootName(contentRoot)
     : getDefaultContentFolder();
-  const abs = path.isAbsolute(folder) ? folder : path.join(process.cwd(), folder);
+  const abs = path.isAbsolute(folder) ? folder : path.join(getProjectRoot(), folder);
   return path.join(abs, '.bootstrap-complete');
 }
 
@@ -3259,22 +3357,18 @@ function pruneLocalFilesMissingFromRemote(
     Array.from(remotePaths).map((p) => p.replace(/\\/g, "/")),
   );
   const contentFolder = (
-    contentRoot
-      ? path.isAbsolute(contentRoot)
-        ? path.relative(process.cwd(), contentRoot)
-        : contentRoot
-      : getDefaultContentFolder()
+    contentRoot ? toContentRootName(contentRoot) : getDefaultContentFolder()
   )
     .replace(/\\/g, "/")
     .replace(/^\/+|\/+$/g, "");
-  const contentRootAbs = path.join(process.cwd(), contentFolder);
+  const contentRootAbs = path.join(getProjectRoot(), contentFolder);
   const deletedFiles: string[] = [];
 
   for (const filePath of getAllContentFiles(contentRoot)) {
     const normalized = filePath.replace(/\\/g, "/");
     if (remoteSet.has(normalized)) continue;
 
-    const fullPath = path.join(process.cwd(), normalized);
+    const fullPath = path.join(getProjectRoot(), normalized);
     try {
       if (!fs.existsSync(fullPath)) continue;
       fs.unlinkSync(fullPath);

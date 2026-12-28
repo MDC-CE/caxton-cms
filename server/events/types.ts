@@ -64,6 +64,7 @@ export const EVENT_TYPES = [
   "proposal_blocker_added",
   "proposal_blocker_resolved",
   "proposal_blocker_reopened",
+  "proposal_review_requested",
   "proposal_migrated_v1",
   "draft_rebuilt",
   "draft_unlinked",
@@ -74,6 +75,7 @@ export const EVENT_TYPES = [
   "proposal_co_author_edit",
   "proposal_deleted",
   "lead_delivery_failed",
+  "agent_skill_pins_changed",
 ] as const;
 
 export type EventType = (typeof EVENT_TYPES)[number];
@@ -154,6 +156,7 @@ export const EVENT_TYPE_META: Record<EventType, EventTypeMeta> = {
   proposal_blocker_added: { outbox: "audit", affectsWriteGeneration: false },
   proposal_blocker_resolved: { outbox: "audit", affectsWriteGeneration: false },
   proposal_blocker_reopened: { outbox: "audit", affectsWriteGeneration: false },
+  proposal_review_requested: { outbox: "audit", affectsWriteGeneration: false },
   proposal_migrated_v1: { outbox: "audit", affectsWriteGeneration: false },
   draft_rebuilt: { outbox: "audit", affectsWriteGeneration: false },
   draft_unlinked: { outbox: "audit", affectsWriteGeneration: false },
@@ -164,6 +167,7 @@ export const EVENT_TYPE_META: Record<EventType, EventTypeMeta> = {
   proposal_co_author_edit: { outbox: "audit", affectsWriteGeneration: false },
   proposal_deleted: { outbox: "audit", affectsWriteGeneration: false },
   lead_delivery_failed: { outbox: "audit", affectsWriteGeneration: false },
+  agent_skill_pins_changed: { outbox: "audit", affectsWriteGeneration: false },
 };
 
 export function isOutboxDispatchable(type: EventType): boolean {

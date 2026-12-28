@@ -17,6 +17,15 @@ import { isSeoMonitoringEnabled } from "../seo-monitoring";
 import { agentOptOutAllowed, findOriginIdeaForEntry, isSeoClusterOptOutOp } from "./idea-origin";
 import { fingerprintEdits, fingerprintNotes, fingerprintIdeas, stableJson } from "./fingerprint";
 import {
+  canPrefixResolveProposalId,
+  escapeProposalIdLike,
+  normalizeProposalIdQuery,
+  type ProposalIdPrefixMatch,
+  type ProposalIdResolveAmbiguous,
+  type ProposalIdResolveFound,
+  type ProposalIdResolveNotFound,
+} from "./resolve-id";
+import {
   resolveProposalEntryActivity,
   type ResolveRecentActivityResult,
 } from "./entry-activity";
@@ -50,6 +59,7 @@ import {
 } from "./attached-entry-gate";
 import { validateSectionsForProposal } from "./section-proposal-check";
 import { checkStaffSummary } from "./blocker-staff-summary";
+import { withStructureIntervenors } from "../staff-intervenors";
 import { TEXT_LIMITS_EXCEEDED_CODE } from "@shared/component-text-limits";
 import { summarizeSectionsChange, type SectionsSummary } from "./sections-summary";
 import { scanTemplatePlaceholdersOnSite, type TemplatePlaceholderGap } from "./template-placeholder-scan";
@@ -156,10 +166,15 @@ import {
   compareByAttention,
   deriveProposalAttention,
   emptyAttentionCounts,
+  hasActiveForeignClaim,
   resolvedBlockerCount,
   type AttentionPerspective,
   type ProposalAttention,
 } from "./attention";
+import {
+  listEnabledHooksForType,
+  loadEventWebhookConfig,
+} from "../events/event-webhooks";
 import {
   getKpiHistory,
   invalidateKpiCache,
@@ -214,6 +229,16 @@ const log = child({ module: "content-proposals" });
 export type { AttentionPerspective, ProposalAttention };
 
 export const PROPOSAL_CLAIM_TTL_MS = 30 * 60 * 1000;
+/** Staff UI “Ask for Review” cooldown after a successful notify. */
+export const PROPOSAL_REVIEW_REQUEST_COOLDOWN_MS = 5 * 60 * 1000;
+/** Attention buckets where staff may ask a reviewer to look. */
+export const REQUEST_REVIEW_READY_ATTENTION = [
+  "no_feedback",
+  "awaiting_rereview",
+  "predecessor_applied",
+  "blocked",
+] as const;
+export type RequestReviewReadyAttention = (typeof REQUEST_REVIEW_READY_ATTENTION)[number];
 export const RAG_SIMILARITY_THRESHOLD = 0.82;
 export const MIN_SUMMARY = 80;
 export const MIN_BLOCKER_BODY = 80;
@@ -584,6 +609,8 @@ export type ProposalRecord = {
   accepted_entry_layout_owner?: LayoutOwner | null;
   /** Last author rewrite or author-marked blocker fix. */
   author_content_at: number | null;
+  /** Last successful staff “Ask for Review” notify (cooldown clock). */
+  review_requested_at: number | null;
   /** Last reviewer add/reopen/non-author resolve. */
   reviewer_action_at: number | null;
   /** Who made the `reviewer_action_at` action (never the proposer). Not approval. */
@@ -698,6 +725,8 @@ export type ProposalSummary = {
   attached_create_entry?: AcceptedEntry | null;
   accepted_entry_create_mode?: AcceptedEntryCreateMode | null;
   accepted_entry_layout_owner?: LayoutOwner | null;
+  /** Last successful staff “Ask for Review” notify. */
+  review_requested_at: number | null;
   outcome_review: ProposalOutcomeVerdict | null;
   outcome_review_note: string | null;
   outcome_review_expected: string | null;
@@ -793,6 +822,7 @@ export function toProposalSummary(record: ProposalRecord): ProposalSummary {
     attached_create_entry: record.attached_create_entry ?? null,
     accepted_entry_create_mode: record.accepted_entry_create_mode ?? null,
     accepted_entry_layout_owner: record.accepted_entry_layout_owner ?? null,
+    review_requested_at: record.review_requested_at,
     outcome_review: record.outcome_review,
     outcome_review_note: record.outcome_review_note,
     outcome_review_expected: record.outcome_review_expected,
@@ -869,6 +899,7 @@ type ProposalRow = {
   url_slug_override_json?: string | null;
   implements_proposal_id?: string | null;
   author_content_at?: number | null;
+  review_requested_at?: number | null;
   reviewer_action_at?: number | null;
   reviewer_action_by?: string | null;
   reviewer_action_by_actor_json?: string | null;
@@ -1014,7 +1045,8 @@ export type ProposalUpdateAction =
   | "set_outcome_lesson"
   | "revert"
   | "retire"
-  | "unretire";
+  | "unretire"
+  | "request_review";
 
 export type ProposalUpdateCaller = {
   username: string;
@@ -1264,6 +1296,7 @@ function mapProposal(
     url_slug_override: parseUrlSlugOverride(parseJson(row.url_slug_override_json ?? null, null)),
     implements_proposal_id: row.implements_proposal_id ?? null,
     author_content_at: row.author_content_at ?? null,
+    review_requested_at: row.review_requested_at ?? null,
     reviewer_action_at: row.reviewer_action_at ?? null,
     reviewer_action_by: row.reviewer_action_by ?? null,
     reviewer_action_by_actor: parseJson(row.reviewer_action_by_actor_json ?? null, {}),
@@ -1734,6 +1767,7 @@ function emitProposalEvent(
     | "proposal_blocker_added"
     | "proposal_blocker_resolved"
     | "proposal_blocker_reopened"
+    | "proposal_review_requested"
     | "proposal_migrated_v1"
     | "draft_rebuilt"
     | "draft_orphan_cleaned"
@@ -1932,6 +1966,11 @@ export type ProposalServiceDeps = {
   stampPublishedAt?: (entry: ProposalEntryRow, author: string) => { ok: boolean; error?: string };
   /** Site Agents Rules policy; default = hardcoded defaults (tests / omitted). */
   getProposalSettings?: () => ProposalSettings;
+  /**
+   * Whether any enabled Event Webhook listens for `proposal_review_requested`.
+   * Default false (tests); production wires site event-webhooks.yml.
+   */
+  hasProposalReviewRequestWebhook?: () => boolean;
   /**
    * Site facts for idea SEO targets (hub liveness, keyword owners, monitoring).
    * Absent (tests) → only shape + demand rules are enforced.
@@ -2287,6 +2326,7 @@ const LEGACY_ALLOWED_ACTIONS = new Set<ProposalUpdateAction>([
   "deescalate",
   "retire",
   "unretire",
+  "request_review",
 ]);
 
 /** Proposals live only in production; written on draft links so older readers keep parsing. */
@@ -3953,7 +3993,10 @@ export function createProposalService(deps: ProposalServiceDeps) {
         ok: false,
         code: "attached_sections_refused",
         error: `Attached posts do not take section writes (${sectionPaths.join(", ")}). Send field updates only. The shared template stays unchanged.`,
-        details: { layout_owner: "shared_template", field_paths: sectionPaths },
+        details: withStructureIntervenors(
+          { layout_owner: "shared_template", field_paths: sectionPaths },
+          e.contentType,
+        ),
       };
     }
     const missing = missingRequiredFromOps(shape.requiredFields, updates);
@@ -4051,11 +4094,15 @@ export function createProposalService(deps: ProposalServiceDeps) {
         .map(() => ({ contentType: e.contentType, slug: e.slug, locale: e.locale })),
     );
     if (!hits.length) return { ok: true };
+    const detachType = hits[0]?.contentType;
     return {
       ok: false,
       code: DETACHED_NOT_SUPPORTED_CODE,
       error: DETACHED_NOT_SUPPORTED_ERROR,
-      details: { entries: hits, field_path: "detached" },
+      details: withStructureIntervenors(
+        { entries: hits, field_path: "detached" },
+        detachType,
+      ),
     };
   }
 
@@ -4979,7 +5026,10 @@ export function createProposalService(deps: ProposalServiceDeps) {
               ok: false,
               code: "attached_draft_structure",
               error: `${where}: ${structure} Drafts of posts that use the shared template may only change fields.`,
-              details: { layout_owner: "shared_template" },
+              details: withStructureIntervenors(
+                { layout_owner: "shared_template" },
+                e.contentType,
+              ),
             });
           }
           if (rebaseAfterWrite) s.recordBase(ref, opts.author);
@@ -5254,19 +5304,24 @@ export function createProposalService(deps: ProposalServiceDeps) {
     const gateWarnings: Array<{ code: string; message: string; details: Record<string, unknown> }> = [];
     const detachedEntries = pageScope.filter((p) => p.detached).map((p) => p.ref);
     if (detachedEntries.length) {
+      const detachType = (detachedEntries[0] as { contentType?: string } | undefined)?.contentType;
+      const detachDetails = withStructureIntervenors(
+        { entries: detachedEntries, field_path: "detached" },
+        detachType,
+      );
       if (!caller.dry_run) {
         return {
           ok: false as const,
           code: DETACHED_NOT_SUPPORTED_CODE,
           error: DETACHED_NOT_SUPPORTED_ERROR,
           proposal,
-          details: { entries: detachedEntries, field_path: "detached" },
+          details: detachDetails,
         };
       }
       gateWarnings.push({
         code: DETACHED_NOT_SUPPORTED_CODE,
         message: DETACHED_NOT_SUPPORTED_ERROR,
-        details: { entries: detachedEntries, field_path: "detached" },
+        details: detachDetails,
       });
     }
     if (caller.caller_is_mcp) {
@@ -5533,6 +5588,52 @@ export function createProposalService(deps: ProposalServiceDeps) {
     return raw
       ? withAttachedCreate(withSiblings(enrichRecentActivity(raw)))
       : null;
+  }
+
+  /**
+   * Read-path id lookup: exact UUID first, then unique short prefix (staff share links).
+   * Mutate paths must keep using `get` / exact ids only.
+   */
+  function resolve(
+    raw: string,
+  ):
+    | (ProposalIdResolveFound & { proposal: ProposalRecord })
+    | ProposalIdResolveAmbiguous
+    | ProposalIdResolveNotFound {
+    const id = normalizeProposalIdQuery(raw);
+    if (!id) return { status: "not_found" };
+
+    const exact = get(id);
+    if (exact) return { status: "found", id: exact.id, via: "exact", proposal: exact };
+
+    if (!canPrefixResolveProposalId(id)) return { status: "not_found" };
+
+    const db = dbFor(site);
+    const rows = db
+      .prepare(
+        `SELECT id, title, status, kind FROM content_proposals
+         WHERE site = ? AND LOWER(id) LIKE ? ESCAPE '\\'
+         ORDER BY created_at DESC
+         LIMIT 25`,
+      )
+      .all(site, `${escapeProposalIdLike(id)}%`) as ProposalIdPrefixMatch[];
+
+    if (rows.length === 0) return { status: "not_found" };
+    if (rows.length === 1) {
+      const proposal = get(rows[0]!.id);
+      if (!proposal) return { status: "not_found" };
+      return { status: "found", id: proposal.id, via: "prefix", proposal };
+    }
+    return {
+      status: "ambiguous",
+      prefix: id,
+      matches: rows.map((r) => ({
+        id: r.id,
+        title: r.title,
+        status: r.status,
+        kind: r.kind,
+      })),
+    };
   }
 
   /** Unenriched load for internal mutate paths (avoid nested activity reads mid-apply). */
@@ -6877,6 +6978,10 @@ export function createProposalService(deps: ProposalServiceDeps) {
         pending?: ApplyEntryPreview[];
         reverted_from?: string;
         conflicting_fields?: RevertConflict[];
+        /** request_review: whether a webhook was emitted. */
+        emitted?: boolean;
+        /** request_review: why emit was skipped when ok. */
+        reason?: "in_review";
       }
     | {
         ok: false;
@@ -6896,6 +7001,8 @@ export function createProposalService(deps: ProposalServiceDeps) {
         details?: unknown;
         pending?: ApplyEntryPreview[];
         review_context?: ReviewContext;
+        /** request_review cooldown: ms until the next ask is allowed. */
+        retry_after_ms?: number;
       }
   > {
     const db = dbFor(site);
@@ -6918,6 +7025,19 @@ export function createProposalService(deps: ProposalServiceDeps) {
           "This proposal was filed before proposals v1.0 (drafts as the source of truth) and is read-only. Withdraw or reject it and file a new proposal; accepted legacy ideas can still be implemented.",
         proposal,
       };
+    }
+
+    {
+      const { isProposalRestoredFromArchive } = await import("../durability/proposal-import");
+      if (isProposalRestoredFromArchive(site, id)) {
+        return {
+          ok: false,
+          code: "restored_from_archive",
+          error:
+            "This proposal was loaded from older cloud history and is browse-only. It does not change live pages.",
+          proposal,
+        };
+      }
     }
 
     if (action === "revert") return revertProposal(proposal, caller);
@@ -7073,6 +7193,15 @@ export function createProposalService(deps: ProposalServiceDeps) {
           proposal,
         };
       }
+    } else if (action === "request_review") {
+      if (caller.actor?.type === "mcp") {
+        return {
+          ok: false,
+          code: "ui_only",
+          error: "Ask for Review is a staff UI action — agents cannot request it.",
+          proposal,
+        };
+      }
     } else if (proposal.escalated && caller.actor?.type === "mcp") {
       return {
         ok: false,
@@ -7118,6 +7247,85 @@ export function createProposalService(deps: ProposalServiceDeps) {
       );
       emitProposalEvent(site, "proposal_deescalated", id, caller.username, {}, caller.actor);
       return { ok: true, proposal: get(id)! };
+    }
+
+    if (action === "request_review") {
+      if (proposal.status !== "open" && proposal.status !== "partial") {
+        return { ok: false, code: "closed", error: "Closed proposals cannot request review", proposal };
+      }
+      if (proposal.escalated) {
+        return {
+          ok: false,
+          code: "escalated",
+          error: "Release the steward hold before asking a reviewer.",
+          proposal,
+        };
+      }
+      const attention = attentionForRecord(proposal);
+      const ready =
+        attention != null &&
+        (REQUEST_REVIEW_READY_ATTENTION as readonly string[]).includes(attention);
+      if (!ready) {
+        const msg =
+          attention === "needs_author"
+            ? "Update the draft first — this proposal is waiting on the author."
+            : "This proposal is not ready for a reviewer ask right now.";
+        return {
+          ok: false,
+          code: "not_ready",
+          error: msg,
+          proposal,
+          details: { attention },
+        };
+      }
+      if (hasActiveForeignClaim(proposal.claim, caller.username, now)) {
+        return { ok: true, emitted: false, reason: "in_review", proposal: get(id)! };
+      }
+      const hasHook = deps.hasProposalReviewRequestWebhook?.() === true;
+      if (!hasHook) {
+        return {
+          ok: false,
+          code: "no_webhook_subscription",
+          error:
+            "Ask for Review only works when a subscription listens for reviewer wake-ups. Nothing was sent — configure subscriptions, then try again.",
+          proposal,
+        };
+      }
+      const last = proposal.review_requested_at;
+      if (last != null && Number.isFinite(last) && now - last < PROPOSAL_REVIEW_REQUEST_COOLDOWN_MS) {
+        return {
+          ok: false,
+          code: "cooldown",
+          error: "You already asked a reviewer recently. Wait a few minutes before asking again.",
+          proposal,
+          retry_after_ms: PROPOSAL_REVIEW_REQUEST_COOLDOWN_MS - (now - last),
+        };
+      }
+      const focusBlockerId =
+        typeof caller.blocker_id === "number" && Number.isFinite(caller.blocker_id)
+          ? caller.blocker_id
+          : null;
+      const focusBlocker =
+        focusBlockerId != null
+          ? proposal.blockers.find((b) => b.id === focusBlockerId && b.status === "open")
+          : null;
+      db.prepare(
+        `UPDATE content_proposals SET review_requested_at = ?, updated_at = ? WHERE id = ?`,
+      ).run(now, now, id);
+      emitProposalEvent(
+        site,
+        "proposal_review_requested",
+        id,
+        caller.username,
+        {
+          attention,
+          open_blocker_count: proposal.open_blocker_count,
+          kind: proposal.kind,
+          ...(focusBlocker ? { blocker_id: focusBlocker.id } : {}),
+        },
+        caller.actor,
+      );
+      return { ok: true, emitted: true, proposal: get(id)! };
     }
 
     if (action === "claim") {
@@ -8877,6 +9085,10 @@ export function createProposalService(deps: ProposalServiceDeps) {
             ok: false,
             code: "attached_draft_structure",
             error: `${structure} Drafts of posts that use the shared template may only change fields.`,
+            details: withStructureIntervenors(
+              { layout_owner: "shared_template" },
+              entry.contentType,
+            ),
           };
         }
       }
@@ -9985,10 +10197,21 @@ export function createProposalService(deps: ProposalServiceDeps) {
     return { results };
   }
 
+  function notifyDurability(): void {
+    void import("../durability")
+      .then((d) => d.onProposalsMutated(site))
+      .catch(() => {});
+  }
+
   return {
     get,
+    resolve,
     deletion,
-    deleteProposals,
+    deleteProposals: async (...args: Parameters<typeof deleteProposals>) => {
+      const r = await deleteProposals(...args);
+      notifyDurability();
+      return r;
+    },
     referencedProposals,
     ideaRetireState,
     migrateLegacy,
@@ -10002,8 +10225,16 @@ export function createProposalService(deps: ProposalServiceDeps) {
     listRecentProposers,
     listRecentReviewers,
     exportAll,
-    create,
-    update,
+    create: async (...args: Parameters<typeof create>) => {
+      const r = await create(...args);
+      notifyDurability();
+      return r;
+    },
+    update: async (...args: Parameters<typeof update>) => {
+      const r = await update(...args);
+      notifyDurability();
+      return r;
+    },
     resolveBlockersBySystem,
     classifyLive,
     contentTypeStrategiesFor,
@@ -10126,8 +10357,8 @@ export function replaceProposalsFromSnapshot(site: string, proposals: ProposalRe
       system_version, co_authors_json, all_or_nothing, reverts_proposal_id,
       stale_since, stale_flagged_at, idea_seo_target_json, seo_target_override_json,
       blocked_flagged_at, applies_after_proposal_id, dependent_overdue_flagged_at,
-      url_slug_override_json
-    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      url_slug_override_json, review_requested_at
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   );
   const insertEntry = db.prepare(
     `INSERT INTO content_proposal_entries (
@@ -10219,6 +10450,7 @@ export function replaceProposalsFromSnapshot(site: string, proposals: ProposalRe
         p.applies_after_proposal_id ?? null,
         p.dependent_overdue_flagged_at ?? null,
         p.url_slug_override ? JSON.stringify(p.url_slug_override) : null,
+        p.review_requested_at ?? null,
       );
       for (const e of p.entries ?? []) {
         insertEntry.run(
@@ -10420,25 +10652,64 @@ export async function promoteEntryOnSite(
   };
 }
 
-function proposalCollection(site: string): string {
+export function proposalCollection(site: string): string {
   return `cms_proposals_${site.replace(/[^\w-]+/g, "-")}`;
+}
+
+export const PROPOSAL_SEARCH_FIELDS = ["title", "summary", "rationale", "tags", "search_text"];
+
+function proposalSearchItem(p: {
+  id: string;
+  title: string;
+  summary: string;
+  rationale?: string | null;
+  tags: string[];
+  search_text: string;
+  status: string;
+}): Record<string, unknown> {
+  return {
+    id: p.id,
+    slug: p.id,
+    title: p.title,
+    summary: p.summary,
+    rationale: p.rationale ?? "",
+    tags: p.tags.join(" "),
+    search_text: p.search_text,
+    status: p.status,
+  };
 }
 
 async function indexProposalSearch(site: string, proposal: ProposalRecord): Promise<void> {
   const { upsertItem } = await import("../vector-search");
-  await upsertItem(
-    proposalCollection(site),
-    {
-      id: proposal.id,
-      slug: proposal.id,
-      title: proposal.title,
-      summary: proposal.summary,
-      rationale: proposal.rationale ?? "",
-      tags: proposal.tags.join(" "),
-      search_text: proposal.search_text,
-      status: proposal.status,
-    },
-    ["title", "summary", "rationale", "tags", "search_text"],
+  await upsertItem(proposalCollection(site), proposalSearchItem(proposal), PROPOSAL_SEARCH_FIELDS);
+}
+
+export function countProposalsForSearch(site: string): number {
+  const row = dbFor(site).prepare(`SELECT COUNT(*) AS n FROM content_proposals WHERE site = ?`).get(site) as { n: number };
+  return Number(row?.n) || 0;
+}
+
+/** Every proposal of the site as rows for the similar-proposals index (backfill). */
+export function listProposalSearchItems(site: string): Record<string, unknown>[] {
+  const rows = dbFor(site)
+    .prepare(
+      `SELECT id, title, summary, rationale, tags_json, search_text, status FROM content_proposals WHERE site = ? ORDER BY id`,
+    )
+    .all(site) as Array<{
+      id: string;
+      title: string;
+      summary: string;
+      rationale: string | null;
+      tags_json: string | null;
+      search_text: string | null;
+      status: string;
+    }>;
+  return rows.map((r) =>
+    proposalSearchItem({
+      ...r,
+      tags: parseJson<string[]>(r.tags_json, []),
+      search_text: r.search_text ?? "",
+    }),
   );
 }
 
@@ -10608,6 +10879,14 @@ export function proposalServiceForSite(ctx: SiteContext) {
     discardSeededEntry: (entry) => discardSeededEntryOnSite(ctx, entry),
     stampPublishedAt: (entry, author) => stampPublishedAtOnSite(ctx, entry, author),
     getProposalSettings: () => loadProposalSettingsFromDisk(ctx.contentRoot),
+    hasProposalReviewRequestWebhook: () => {
+      try {
+        const config = loadEventWebhookConfig(ctx.contentRoot);
+        return listEnabledHooksForType(config, "proposal_review_requested").length > 0;
+      } catch {
+        return false;
+      }
+    },
     draftStore: draftStoreForSite(ctx),
     seoTarget: ideaSeoTargetDepsForSite(ctx),
     strategyForContentType: (contentType) =>

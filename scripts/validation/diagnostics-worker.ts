@@ -8,6 +8,7 @@
 
 import * as fs from "fs";
 import * as path from "path";
+import { toContentRootName } from "@shared/paths";
 import { ContentIndex } from "../../server/content-index";
 import { MediaGallery } from "../../server/media-gallery";
 import { DatabaseManager } from "../../server/database";
@@ -45,7 +46,7 @@ async function bootstrapSite(contentRoot: string, contentRootName: string): Prom
   ci: ContentIndex;
   cache: ValidationCacheService;
 }> {
-  const contentFolder = contentRootName || path.relative(process.cwd(), contentRoot);
+  const contentFolder = contentRootName || toContentRootName(contentRoot);
   const mg = new MediaGallery(contentFolder);
   const database = new DatabaseManager(contentRoot, mg);
   const ci = new ContentIndex(contentFolder, database);
@@ -127,7 +128,7 @@ async function handleStart(msg: DiagnosticsWorkerStartMessage): Promise<void> {
     }
 
     fs.mkdirSync(path.dirname(resultsPath), { recursive: true });
-    fs.writeFileSync(resultsPath, JSON.stringify(payload, null, 2) + "\n", "utf-8");
+    fs.writeFileSync(resultsPath, JSON.stringify(payload) + "\n", "utf-8");
 
     send({
       type: "completed",
