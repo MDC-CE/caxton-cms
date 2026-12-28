@@ -1,4 +1,9 @@
+import fs from "fs";
+import os from "os";
+import path from "path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { clearSchemaCache } from "../schema-org";
+import { resetVariableManagerCache } from "../variable-manager";
 
 const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
 vi.mock("../logger", () => ({
@@ -241,8 +246,8 @@ describe("collectSectionSchemas", () => {
     );
     expect(schemas[0].author).toMatchObject({
       "@type": "Organization",
-      name: "4Geeks Academy",
     });
+    expect((schemas[0].author as Record<string, unknown>).name).toBeUndefined();
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
@@ -336,5 +341,87 @@ describe("collectSectionSchemas", () => {
     expect(schemas[0].url).toBe(pageUrl);
     expect(schemas[0]["@id"]).toBe(pageUrl);
     expect(schemas.some((s) => s["@type"] === "Article")).toBe(false);
+  });
+});
+
+describe("article publisher and author fallback use the site organization", () => {
+  const roots: string[] = [];
+
+  function makeRoot(files: Record<string, string>): string {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "schema-site-org-"));
+    roots.push(root);
+    for (const [name, body] of Object.entries(files)) {
+      fs.writeFileSync(path.join(root, name), body, "utf-8");
+    }
+    clearSchemaCache(root);
+    resetVariableManagerCache();
+    return root;
+  }
+
+  afterEach(() => {
+    for (const root of roots.splice(0)) {
+      clearSchemaCache(root);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+    resetVariableManagerCache();
+  });
+
+  const blogNoAuthors = (contentRoot: string): SchemaComponentContext => ({
+    ...context,
+    contentRoot,
+    contentType: "blog",
+    title: "My Post",
+    baseUrl: "https://learning.example",
+  });
+
+  it("uses the schema-org organization name for publisher", () => {
+    const root = makeRoot({
+      "schema-org.yml": "organization:\n  type: EducationalOrganization\n  name: MDC Continuing Education\n",
+      "variables.yml": 'brand.title:\n  default: "MDC Caxton"\n',
+    });
+    const schemas = collectSectionSchemas(
+      [{ type: "article", content: "Post body with enough text." }],
+      { ...blogNoAuthors(root), authorName: "MDC Continuing Education" },
+    );
+    expect(schemas[0].publisher).toEqual({
+      "@type": "Organization",
+      name: "MDC Continuing Education",
+      url: "https://learning.example",
+    });
+  });
+
+  it("falls back to the site brand title when schema-org has no organization", () => {
+    const root = makeRoot({
+      "variables.yml": 'brand.title:\n  default: "MDC Caxton"\n',
+    });
+    const schemas = collectSectionSchemas(
+      [{ type: "article", content: "Post body with enough text." }],
+      blogNoAuthors(root),
+    );
+    expect(schemas[0].publisher).toMatchObject({ "@type": "Organization", name: "MDC Caxton" });
+    expect(schemas[0].author).toMatchObject({ "@type": "Organization", name: "MDC Caxton" });
+  });
+
+  it("uses the site organization for a broken author relation", () => {
+    const root = makeRoot({
+      "variables.yml": 'brand.title:\n  default: "MDC Caxton"\n',
+    });
+    const schemas = collectSectionSchemas(
+      [{ type: "article", content: "Post body with enough text." }],
+      {
+        ...blogNoAuthors(root),
+        authors: [{ slug: "missing-author", name: "missing-author", _relation_broken: true }],
+      },
+    );
+    expect(schemas[0].author).toMatchObject({ "@type": "Organization", name: "MDC Caxton" });
+  });
+
+  it("omits the name instead of emitting a platform default when nothing is configured", () => {
+    const root = makeRoot({});
+    const schemas = collectSectionSchemas(
+      [{ type: "article", content: "Post body with enough text." }],
+      blogNoAuthors(root),
+    );
+    expect(schemas[0].publisher).toEqual({ "@type": "Organization", url: "https://learning.example" });
   });
 });

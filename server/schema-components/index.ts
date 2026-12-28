@@ -1,5 +1,9 @@
 import { buildFaqPageSchema, dedupeFaqItems } from "../ssr-schema";
-import { getOrganizationDocument, getWebsiteDocument } from "../schema-org";
+import { getOrganizationDocument, getOrganizationName, getWebsiteDocument } from "../schema-org";
+import { getVariableManager } from "../variable-manager";
+import { variableValueText } from "@shared/variable-money";
+import fs from "fs";
+import path from "path";
 import { contributeArticle } from "./article";
 import { contributeBreadcrumb } from "./breadcrumb";
 import { contributeFaq } from "./faq";
@@ -32,6 +36,27 @@ export const schemaComponentContributors: Record<string, SchemaComponentContribu
   article: contributeArticle,
 };
 
+/**
+ * Organization name for publisher / author fallbacks: the site's schema-org
+ * organization name, else its configured brand title. Never a platform default,
+ * so multi-site installs do not inherit another brand. Undefined when neither
+ * is configured.
+ */
+function resolveSiteOrganizationName(contentRoot: string | undefined): string | undefined {
+  // Only read schema-org.yml when the site has one (loading a missing file logs a warning).
+  if (!contentRoot || fs.existsSync(path.join(contentRoot, "schema-org.yml"))) {
+    const orgName = getOrganizationName(contentRoot);
+    if (orgName) return orgName;
+  }
+  try {
+    const brand = variableValueText(getVariableManager(contentRoot).getDefinitions()["brand.title"]?.default);
+    if (brand && brand.trim()) return brand.trim();
+  } catch {
+    // variables.yml unreadable: fall through with no name.
+  }
+  return undefined;
+}
+
 function stripMarkdownRough(md: string): string {
   return md
     .replace(/```[\s\S]*?```/g, " ")
@@ -44,14 +69,18 @@ function stripMarkdownRough(md: string): string {
     .trim();
 }
 
-function personFromAuthor(raw: Record<string, unknown> | string): Record<string, unknown> {
+function personFromAuthor(
+  raw: Record<string, unknown> | string,
+  contentRoot: string | undefined,
+): Record<string, unknown> {
   if (typeof raw === "string") {
     return { "@type": "Person", name: raw };
   }
   if (raw._relation_broken) {
+    const name = resolveSiteOrganizationName(contentRoot);
     return {
       "@type": "Organization",
-      name: "4Geeks Academy",
+      ...(name ? { name } : {}),
     };
   }
   const name =
@@ -110,7 +139,7 @@ function buildArticleDocument(
 
   const authorsRaw = context.authors;
   if (Array.isArray(authorsRaw) && authorsRaw.length > 0) {
-    const people = authorsRaw.map(personFromAuthor);
+    const people = authorsRaw.map((a) => personFromAuthor(a, context.contentRoot));
     doc.author = people.length === 1 ? people[0] : people;
   } else if (context.authorName) {
     doc.author = { "@type": "Person", name: context.authorName };
@@ -122,17 +151,19 @@ function buildArticleDocument(
       },
       "[schema-components] blog post has no authors on the entry — BlogPosting author falls back to Organization",
     );
+    const fallbackName = resolveSiteOrganizationName(context.contentRoot);
     doc.author = {
       "@type": "Organization",
-      name: "4Geeks Academy",
+      ...(fallbackName ? { name: fallbackName } : {}),
       ...(context.baseUrl ? { url: context.baseUrl } : {}),
     };
   }
 
   if (context.baseUrl) {
+    const publisherName = resolveSiteOrganizationName(context.contentRoot);
     doc.publisher = {
       "@type": "Organization",
-      name: "4Geeks Academy",
+      ...(publisherName ? { name: publisherName } : {}),
       url: context.baseUrl,
     };
   }
