@@ -1,9 +1,23 @@
-import { useEffect, useMemo, useState, type ComponentType } from "react";
+import { useEffect, useState, type ComponentType } from "react";
 import { useLocation, useParams, useSearch } from "wouter";
 import { useQuery } from "@tanstack/react-query";
-import { Bot } from "lucide-react";
+import {
+  Bot,
+  ChevronDown,
+  ClipboardCheck,
+  FlaskConical,
+  Globe2,
+  Lightbulb,
+  Network,
+  PenLine,
+  Share2,
+  ShieldCheck,
+  Sparkles,
+  type LucideIcon,
+} from "lucide-react";
 import {
   IconClipboardList,
+  IconFlask,
   IconInfoCircle,
   IconLoader2,
   IconScale,
@@ -11,24 +25,35 @@ import {
   IconThumbUp,
   IconWebhook,
 } from "@tabler/icons-react";
-import { Geekchart } from "geekchart";
-import "geekchart/fonts.css";
-import { allowedToolNames } from "@shared/mcp-tool-catalog";
 import {
-  AGENTIC_SWARM_EDGES,
-  AGENTIC_SWARM_ROLE_IDS,
-  type AgenticSwarmRoleId,
-} from "@shared/agentic-swarm-roles";
+  AGENT_INSTANCES,
+  AGENT_TYPE_IDS,
+  AGENT_TYPES_BY_ID,
+  getAgentSkillMeta,
+  type AgentTypeId,
+} from "@shared/agent-types";
 import { Button } from "@/components/ui/button";
 import { PrivateHistoryBackButton } from "@/components/private/PrivateHistoryBackButton";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { apiFetch } from "@/lib/queryClient";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { ToggleButtonBar, ToggleButtonBarTrigger } from "@/components/ui/toggle-button-bar";
 import { AgentIcon } from "@/components/pipeline/AgentIcon";
 import { formatAgentLabel, type AgentId } from "@/components/pipeline/agentIcons";
-import { useDebugAuth } from "@/hooks/useDebugAuth";
 import {
   AGENTS_PROPOSALS_BASE,
   ProposalDetailPanel,
@@ -36,30 +61,16 @@ import {
 } from "@/pages/ProposalsPage";
 import { AgentsRulesPanel } from "@/pages/AgentsRulesPanel";
 import { AgentsOutcomesPanel } from "@/components/agents/AgentsOutcomesPanel";
+import { AgentsEvalsPanel } from "@/components/agents/AgentsEvalsPanel";
+import { AgentsHowToRunSwarmSheet } from "@/components/agents/AgentsHowToRunSwarmSheet";
 import { EventWebhooksPanel } from "@/components/pipeline/EventWebhooksDialog";
 import {
+  AGENTS_EVALS_HREF,
   AGENTS_OUTCOMES_BASE,
   AGENTS_WEBHOOKS_HREF,
   resolveAgentsTab,
   type AgentsTab,
 } from "@/lib/agents-tab";
-
-interface CapabilityGrant {
-  name: string;
-  contentTypes?: string[] | "*";
-  databases?: string[] | "*";
-}
-
-interface RoleDefinition {
-  label: string;
-  description?: string;
-  capabilities: CapabilityGrant[];
-  agentic?: boolean;
-}
-
-interface AdminRolesResponse {
-  roles: Record<string, RoleDefinition>;
-}
 
 const AGENTS_TABS: {
   id: AgentsTab;
@@ -70,6 +81,7 @@ const AGENTS_TABS: {
   { id: "orgchart", href: "/private/agents/orgchart", label: "Org Chart", Icon: Bot },
   { id: "proposals", href: AGENTS_PROPOSALS_BASE, label: "Proposals", Icon: IconClipboardList },
   { id: "outcomes", href: AGENTS_OUTCOMES_BASE, label: "Outcomes", Icon: IconThumbUp },
+  { id: "evals", href: AGENTS_EVALS_HREF, label: "Evals", Icon: IconFlask },
   { id: "rules", href: "/private/agents/rules", label: "Rules", Icon: IconScale },
   { id: "webhooks", href: AGENTS_WEBHOOKS_HREF, label: "Webhooks", Icon: IconWebhook },
 ];
@@ -88,40 +100,314 @@ const ORCHESTRATOR_LOGO_CYCLE: AgentId[] = [
 
 const LOGO_INTERVAL_MS = 2200;
 
-function escapeMermaidLabel(text: string): string {
-  return text
-    .replace(/"/g, "'")
-    .replace(/\n+/g, " ")
-    .replace(/[\[\]]/g, "")
-    .trim();
+type SkillPreviewTarget = {
+  skillId: string;
+  type: AgentTypeId;
+  version: string;
+};
+
+/** Content-line reports: orchestrator is boss of ideator, writer, reviewer. */
+const ORCHESTRATOR_REPORTS: readonly AgentTypeId[] = ["ideator", "writer", "reviewer"];
+/** Peer types under the swarm (not under orchestrator). */
+const SWARM_PEERS: readonly AgentTypeId[] = ["auditor", "webmaster", "evaluator"];
+
+const AGENT_TYPE_ICONS: Record<AgentTypeId, LucideIcon> = {
+  ideator: Lightbulb,
+  writer: PenLine,
+  reviewer: ClipboardCheck,
+  orchestrator: Network,
+  auditor: ShieldCheck,
+  webmaster: Globe2,
+  evaluator: FlaskConical,
+};
+
+/** Theme tokens — one tint per type so the org chart reads at a glance. */
+const AGENT_TYPE_ICON_TONE: Record<AgentTypeId, string> = {
+  ideator: "border-chart-4/35 bg-chart-4/15 text-chart-4",
+  writer: "border-chart-1/35 bg-chart-1/15 text-chart-1",
+  reviewer: "border-chart-2/35 bg-chart-2/15 text-chart-2",
+  orchestrator: "border-primary/35 bg-primary/15 text-primary",
+  auditor: "border-chart-5/35 bg-chart-5/15 text-chart-5",
+  webmaster: "border-chart-3/35 bg-chart-3/15 text-chart-3",
+  evaluator: "border-status-online/35 bg-status-online/15 text-status-online",
+};
+
+function typeMatchesQuery(typeId: AgentTypeId, q: string): boolean {
+  if (!q) return true;
+  const type = AGENT_TYPES_BY_ID[typeId];
+  const instances = AGENT_INSTANCES.filter((i) => i.type === typeId);
+  return (
+    type.label.toLowerCase().includes(q) ||
+    typeId.includes(q) ||
+    instances.some((inst) => {
+      const hay = [inst.id, inst.label, ...inst.skillPins.map((p) => p.skillId)]
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(q);
+    })
+  );
 }
 
-/**
- * Live role labels + tool counts; hierarchy from AGENTIC_SWARM_*.
- * Short captions only (geekchart authoring): full descriptions live in the
- * toolkit cards below. Orchestrator/publisher get DESIGN 5.1 path/accent roles.
- */
-function buildSwarmMermaid(roles: Record<string, RoleDefinition>): string {
-  // LR: hub → specialists → publisher reads left-to-right (TD stacked as one tall column).
-  const lines: string[] = ["flowchart LR"];
-  const present = new Set<AgenticSwarmRoleId>();
-  for (const id of AGENTIC_SWARM_ROLE_IDS) {
-    const role = roles[id];
-    if (!role?.agentic) continue;
-    present.add(id);
-    const tools = allowedToolNames(role.capabilities ?? []);
-    const count = tools.length;
-    const label = escapeMermaidLabel(role.label || id);
-    const countLine = `${count} tool${count === 1 ? "" : "s"}`;
-    const roleClass =
-      id === "swarm_orchestrator" ? ":::path" : id === "publisher" ? ":::accent" : "";
-    lines.push(`  ${id}["${label}<br/>${countLine}"]${roleClass}`);
-  }
-  for (const { parent, child } of AGENTIC_SWARM_EDGES) {
-    if (!present.has(parent) || !present.has(child)) continue;
-    lines.push(`  ${parent} --> ${child}`);
-  }
-  return lines.join("\n");
+function TypeColumn({
+  typeId,
+  open,
+  onOpenChange,
+  onPreviewSkill,
+  highlight,
+  accent,
+}: {
+  typeId: AgentTypeId;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onPreviewSkill: (target: SkillPreviewTarget) => void;
+  highlight?: string;
+  /** Highlight orchestrator as the boss node */
+  accent?: boolean;
+}) {
+  const q = (highlight ?? "").trim().toLowerCase();
+  const type = AGENT_TYPES_BY_ID[typeId];
+  const instances = AGENT_INSTANCES.filter((i) => i.type === typeId);
+  const typeMatch = typeMatchesQuery(typeId, q);
+  const TypeIcon = AGENT_TYPE_ICONS[typeId];
+
+  return (
+    <Collapsible
+      open={open}
+      onOpenChange={onOpenChange}
+      className={`flex flex-col gap-2 ${typeMatch ? "" : "opacity-40"}`}
+      data-testid={`orgchart-type-${typeId}`}
+    >
+      <CollapsibleTrigger asChild>
+        <button
+          type="button"
+          className={`w-full rounded-md border px-2.5 py-2 text-left transition-colors ${
+            accent
+              ? "border-primary/40 bg-primary/10 hover:bg-primary/15"
+              : "border-border bg-muted/50 hover:bg-muted/80"
+          }`}
+          data-testid={`button-toggle-type-${typeId}`}
+        >
+          <div className="flex items-center gap-2">
+            <ChevronDown
+              className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform ${
+                open ? "rotate-0" : "-rotate-90"
+              }`}
+            />
+            <span
+              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md border ${AGENT_TYPE_ICON_TONE[typeId]}`}
+              aria-hidden
+            >
+              <TypeIcon className="h-4 w-4" strokeWidth={1.75} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold text-foreground">{type.label}</p>
+              <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+                {accent
+                  ? `Boss of Ideator, Writer, Reviewer · ${instances.length} instance${
+                      instances.length === 1 ? "" : "s"
+                    }`
+                  : `${type.group} · ${instances.length} instance${instances.length === 1 ? "" : "s"}`}
+              </p>
+            </div>
+          </div>
+        </button>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="space-y-2">
+        <div className="mx-auto h-3 w-px bg-border" aria-hidden />
+        <div className="flex flex-col gap-2">
+          {instances.length === 0 ? (
+            <p className="text-center text-xs text-muted-foreground">No instances</p>
+          ) : (
+            instances.map((inst) => {
+              const draftEmpty = inst.skillPins.length === 0;
+              const instHay = [inst.id, inst.label, ...inst.skillPins.map((p) => p.skillId)]
+                .join(" ")
+                .toLowerCase();
+              const instMatch = !q || instHay.includes(q) || type.label.toLowerCase().includes(q);
+              return (
+                <div
+                  key={inst.id}
+                  className={`rounded-md border bg-background p-2.5 space-y-2 ${
+                    instMatch ? "border-border" : "border-border/30 opacity-35"
+                  }`}
+                  data-testid={`orgchart-instance-${inst.id}`}
+                >
+                  <div className="flex items-start justify-between gap-1.5">
+                    <p className="flex min-w-0 items-start gap-1.5 text-xs font-medium leading-snug text-foreground">
+                      <Bot className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                      <span className="min-w-0">{inst.label}</span>
+                    </p>
+                    {draftEmpty ? (
+                      <Badge variant="outline" className="shrink-0 text-[10px] px-1 py-0">
+                        draft
+                      </Badge>
+                    ) : null}
+                  </div>
+                  {inst.skillPins.length === 0 ? (
+                    <p className="text-[10px] text-muted-foreground">No skills yet</p>
+                  ) : (
+                    <ul className="flex flex-col gap-1">
+                      {inst.skillPins.map((pin) => {
+                        const meta = getAgentSkillMeta(pin.skillId);
+                        const ready = meta?.ready !== false;
+                        const sharedBy = AGENT_INSTANCES.filter((other) =>
+                          other.skillPins.some((p) => p.skillId === pin.skillId),
+                        );
+                        const sharedCount = sharedBy.length;
+                        const isShared = sharedCount > 1;
+                        return (
+                          <li key={`${inst.id}-${pin.skillId}`}>
+                            <div
+                              className={`flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] leading-tight ${
+                                ready
+                                  ? "border-border/80 text-muted-foreground"
+                                  : "border-dashed border-amber-500/50 text-amber-700 dark:text-amber-400"
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                className="flex min-w-0 flex-1 items-center gap-1 text-left hover:text-foreground"
+                                onClick={() =>
+                                  onPreviewSkill({
+                                    skillId: pin.skillId,
+                                    type: inst.type,
+                                    version: pin.version,
+                                  })
+                                }
+                                title={`${pin.skillId}@${pin.version}${ready ? "" : " (draft)"}`}
+                                data-testid={`button-orgchart-skill-${pin.skillId}`}
+                              >
+                                <Sparkles className="h-3 w-3 shrink-0 opacity-70" aria-hidden />
+                                <span className="min-w-0 truncate">
+                                  {pin.skillId}@{pin.version}
+                                  {!ready ? " · draft" : ""}
+                                </span>
+                              </button>
+                              {isShared ? (
+                                <Popover>
+                                  <PopoverTrigger asChild>
+                                    <button
+                                      type="button"
+                                      className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+                                      aria-label={`Shared by ${sharedCount} agents`}
+                                      data-testid={`button-orgchart-skill-shared-${pin.skillId}`}
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <Share2 className="h-3 w-3 opacity-70" aria-hidden />
+                                    </button>
+                                  </PopoverTrigger>
+                                  <PopoverContent
+                                    align="end"
+                                    className="w-56 space-y-2 p-3"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <p className="text-xs font-medium text-foreground">
+                                      Shared by {sharedCount} agents
+                                    </p>
+                                    <ul className="space-y-1">
+                                      {sharedBy.map((agent) => (
+                                        <li
+                                          key={agent.id}
+                                          className="flex items-center gap-1.5 text-xs text-muted-foreground"
+                                        >
+                                          <Bot className="h-3 w-3 shrink-0" aria-hidden />
+                                          <span className="min-w-0 truncate">{agent.label}</span>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  </PopoverContent>
+                                </Popover>
+                              ) : null}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+/** Hierarchy: Swarm → Orchestrator → Ideator / Writer / Reviewer; Auditor & Webmaster peer the orchestrator. */
+function TypesOrgChart({
+  onPreviewSkill,
+  highlight,
+}: {
+  onPreviewSkill: (target: SkillPreviewTarget) => void;
+  highlight?: string;
+}) {
+  const q = (highlight ?? "").trim().toLowerCase();
+  const [openTypes, setOpenTypes] = useState<Partial<Record<AgentTypeId, boolean>>>({});
+
+  useEffect(() => {
+    if (!q) return;
+    const next: Partial<Record<AgentTypeId, boolean>> = {};
+    for (const typeId of AGENT_TYPE_IDS) {
+      if (typeMatchesQuery(typeId, q)) next[typeId] = true;
+    }
+    // Opening a report also opens the boss so context is visible
+    if (
+      ORCHESTRATOR_REPORTS.some((id) => typeMatchesQuery(id, q)) ||
+      typeMatchesQuery("orchestrator", q)
+    ) {
+      next.orchestrator = true;
+    }
+    setOpenTypes((prev) => ({ ...prev, ...next }));
+  }, [q]);
+
+  const setOpen = (typeId: AgentTypeId) => (next: boolean) =>
+    setOpenTypes((prev) => ({ ...prev, [typeId]: next }));
+
+  return (
+    <div className="space-y-3" data-testid="agents-types-orgchart">
+      <div className="mx-auto w-full max-w-md">
+        <TypeColumn
+          typeId="orchestrator"
+          open={openTypes.orchestrator === true}
+          onOpenChange={setOpen("orchestrator")}
+          onPreviewSkill={onPreviewSkill}
+          highlight={highlight}
+          accent
+        />
+      </div>
+
+      <div className="mx-auto h-4 w-px bg-border" aria-hidden />
+      <p className="text-center text-[11px] text-muted-foreground">Reports to Orchestrator</p>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        {ORCHESTRATOR_REPORTS.map((typeId) => (
+          <TypeColumn
+            key={typeId}
+            typeId={typeId}
+            open={openTypes[typeId] === true}
+            onOpenChange={setOpen(typeId)}
+            onPreviewSkill={onPreviewSkill}
+            highlight={highlight}
+          />
+        ))}
+      </div>
+
+      <div className="mx-auto h-4 w-px bg-border" aria-hidden />
+      <p className="text-center text-[11px] text-muted-foreground">Also under the swarm</p>
+      <div className="mx-auto grid w-full max-w-2xl grid-cols-1 gap-4 sm:grid-cols-2">
+        {SWARM_PEERS.map((typeId) => (
+          <TypeColumn
+            key={typeId}
+            typeId={typeId}
+            open={openTypes[typeId] === true}
+            onOpenChange={setOpen(typeId)}
+            onPreviewSkill={onPreviewSkill}
+            highlight={highlight}
+          />
+        ))}
+      </div>
+    </div>
+  );
 }
 
 function AgentsProposalsInfoPopover() {
@@ -194,169 +480,139 @@ function SwarmOrchestratorLogos() {
   const agentId = ORCHESTRATOR_LOGO_CYCLE[index]!;
   return (
     <div
-      className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-lg border border-border bg-card px-4 py-3"
+      className="flex flex-wrap items-center gap-x-4 gap-y-2"
       data-testid="swarm-orchestrator-logos"
     >
       <div className="flex min-w-0 items-center gap-3">
         <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-muted">
           <AgentIcon agentId={agentId} size="lg" className="h-7 w-7 transition-opacity duration-300" />
         </div>
-        <div className="min-w-0">
-          <p className="text-sm font-medium text-foreground">Swarm Orchestrator</p>
-          <p className="text-xs text-muted-foreground">{formatAgentLabel(agentId)}</p>
-        </div>
+        <p className="min-w-0 text-xs text-muted-foreground">{formatAgentLabel(agentId)}</p>
       </div>
-      <p className="max-w-xl text-xs leading-relaxed text-muted-foreground sm:text-right">
-        Any frontier agent can be your orchestrator — ChatGPT, Claude, Claude Code, Grok, Grok bot, and
-        most other popular labs. Pick the one you already use.
+      <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">
+        Run the swarm in any persistent agent app you already use — ChatGPT, Claude, Claude Code, Grok,
+        Grok bot, and most other popular labs.
       </p>
     </div>
   );
 }
 
-function OrgChartPanel() {
-  const { isValidated } = useDebugAuth();
-  const { data: rolesResponse, isLoading } = useQuery<AdminRolesResponse>({
-    queryKey: ["/api/admin/roles"],
-    enabled: isValidated === true,
+function SkillPreviewDialog({
+  skillId,
+  type,
+  version,
+  open,
+  onOpenChange,
+}: {
+  skillId: string;
+  type: AgentTypeId;
+  version: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const { data, isLoading, error } = useQuery<{ markdown: string } | string>({
+    queryKey: ["/api/agent-skills", type, skillId, version, "SKILL.md"],
+    queryFn: async () => {
+      // Production requireStaffSession reads Authorization/X-Debug-Token — cookies alone are not enough.
+      const res = await apiFetch(
+        `/api/agent-skills/${encodeURIComponent(type)}/${encodeURIComponent(skillId)}/${encodeURIComponent(version)}/SKILL.md`,
+        { credentials: "include" },
+      );
+      if (!res.ok) throw new Error(await res.text());
+      return res.text();
+    },
+    enabled: open,
   });
 
-  const roles = rolesResponse?.roles ?? {};
-  const [capabilityQuery, setCapabilityQuery] = useState("");
+  const markdown = typeof data === "string" ? data : "";
+  const sharedBy = AGENT_INSTANCES.filter((inst) =>
+    inst.skillPins.some((pin) => pin.skillId === skillId),
+  );
+  const sharedCount = sharedBy.length;
 
-  const agenticOrdered = useMemo(() => {
-    const list: Array<{ id: AgenticSwarmRoleId; role: RoleDefinition; tools: string[] }> = [];
-    for (const id of AGENTIC_SWARM_ROLE_IDS) {
-      const role = roles[id];
-      if (!role?.agentic) continue;
-      list.push({
-        id,
-        role,
-        tools: allowedToolNames(role.capabilities ?? []),
-      });
-    }
-    return list;
-  }, [roles]);
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-3xl max-h-[85vh] overflow-hidden flex flex-col">
+        <DialogHeader>
+          <DialogTitle className="font-mono text-sm">
+            {skillId}@{version}
+          </DialogTitle>
+          <DialogDescription className="text-xs text-muted-foreground">
+            {sharedCount === 0
+              ? "No agents share this skill yet."
+              : sharedCount === 1
+                ? "1 agent shares this skill."
+                : `${sharedCount} agents share this skill.`}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="overflow-y-auto flex-1 min-h-0 rounded-md border bg-muted/30 p-4">
+          {isLoading ? (
+            <p className="text-sm text-muted-foreground flex items-center gap-2">
+              <IconLoader2 className="h-4 w-4 animate-spin" /> Loading…
+            </p>
+          ) : error ? (
+            <p className="text-sm text-destructive">{(error as Error).message}</p>
+          ) : (
+            <pre className="text-xs whitespace-pre-wrap font-mono leading-relaxed">{markdown}</pre>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
-  const capabilityFilter = capabilityQuery.trim().toLowerCase();
-
-  const filteredAgentic = useMemo(() => {
-    if (!capabilityFilter) {
-      return agenticOrdered.map(({ id, role, tools }) => ({
-        id,
-        role,
-        tools,
-        matchedTools: tools,
-      }));
-    }
-    return agenticOrdered
-      .map(({ id, role, tools }) => ({
-        id,
-        role,
-        tools,
-        matchedTools: tools.filter((tool) => tool.toLowerCase().includes(capabilityFilter)),
-      }))
-      .filter(({ matchedTools }) => matchedTools.length > 0);
-  }, [agenticOrdered, capabilityFilter]);
-
-  const mermaidSource = useMemo(() => buildSwarmMermaid(roles), [roles]);
+function OrgChartPanel() {
+  const [skillQuery, setSkillQuery] = useState("");
+  const [preview, setPreview] = useState<SkillPreviewTarget | null>(null);
 
   return (
     <div className="space-y-6">
       <Card data-testid="panel-agents-orgchart">
-        <CardHeader className="flex flex-row items-center gap-2 pb-4">
-          <Bot className="h-5 w-5 text-muted-foreground" />
-          <CardTitle className="text-base">Swarm org chart</CardTitle>
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 pb-4">
+          <div className="flex items-center gap-2">
+            <Bot className="h-5 w-5 text-muted-foreground" />
+            <CardTitle className="text-base">Agent types &amp; skills</CardTitle>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto sm:justify-end">
+            <AgentsHowToRunSwarmSheet />
+            <div className="relative w-full sm:w-64">
+              <IconSearch className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
+              <Input
+                placeholder="Filter types or skills…"
+                value={skillQuery}
+                onChange={(e) => setSkillQuery(e.target.value)}
+                className="pl-8"
+                data-testid="input-search-agent-skills"
+              />
+            </div>
+          </div>
         </CardHeader>
         <CardContent className="space-y-4">
-          <SwarmOrchestratorLogos />
-          {isLoading ? (
-            <p className="text-sm text-muted-foreground py-8 text-center">Loading roles…</p>
-          ) : agenticOrdered.length === 0 ? (
-            <p className="text-sm text-muted-foreground py-8 text-center">
-              No agentic swarm roles yet. Restart the server to seed them from code.
+          <div className="space-y-3">
+            <p className="text-sm text-muted-foreground leading-relaxed">
+              Orchestrator sits above Ideator, Writer, and Reviewer. Auditor and Webmaster sit under the
+              swarm as peers. Expand a type for instances and pinned skills — click a skill to preview
+              (logged-in only). MCP roles are separate. Draft skills show here for staff but the swarm
+              does not download them until they are marked ready; after a skill deploy use Notify
+              swarm.
             </p>
-          ) : (
-            <div className="overflow-x-auto" data-testid="agents-geekchart">
-              <figure className="geekchart mx-auto w-full max-w-5xl">
-                <Geekchart
-                  source={mermaidSource}
-                  scene="geeks"
-                  play="once"
-                  duration={1.2}
-                  display={1024}
-                />
-              </figure>
-            </div>
-          )}
+            <SwarmOrchestratorLogos />
+          </div>
+          <TypesOrgChart highlight={skillQuery} onPreviewSkill={setPreview} />
         </CardContent>
       </Card>
 
-      <div className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-sm font-medium text-muted-foreground uppercase tracking-wide">
-            Agent toolkits
-          </h2>
-          <div className="relative w-full sm:w-64">
-            <IconSearch className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
-            <Input
-              placeholder="Search capabilities…"
-              value={capabilityQuery}
-              onChange={(e) => setCapabilityQuery(e.target.value)}
-              className="pl-8"
-              data-testid="input-search-agent-capabilities"
-            />
-          </div>
-        </div>
-        {capabilityFilter && filteredAgentic.length === 0 ? (
-          <p className="text-sm text-muted-foreground py-6 text-center">
-            No capabilities match &ldquo;{capabilityQuery.trim()}&rdquo;.
-          </p>
-        ) : (
-          <div
-            className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"
-            data-testid="agents-tool-cards"
-          >
-            {filteredAgentic.map(({ id, role, tools, matchedTools }) => (
-              <Card key={id} data-testid={`card-agent-${id}`} className="flex flex-col">
-                <CardHeader className="pb-2 space-y-1">
-                  <div className="flex items-start justify-between gap-2">
-                    <CardTitle className="text-base">{role.label}</CardTitle>
-                    <Badge variant="secondary" className="shrink-0 text-xs tabular-nums">
-                      {capabilityFilter
-                        ? `${matchedTools.length} of ${tools.length}`
-                        : `${tools.length} tools`}
-                    </Badge>
-                  </div>
-                  <p className="text-xs text-muted-foreground font-normal leading-relaxed">
-                    {role.description}
-                  </p>
-                  <code className="text-[11px] font-mono text-muted-foreground">
-                    /mcp/role/{id}
-                  </code>
-                </CardHeader>
-                <CardContent className="pt-0 flex-1">
-                  <div
-                    className="flex flex-wrap gap-1.5 content-start"
-                    data-testid={`tag-cloud-tools-${id}`}
-                  >
-                    {matchedTools.map((tool) => (
-                      <Badge
-                        key={tool}
-                        variant="secondary"
-                        className="font-mono text-[10px] font-normal px-1.5 py-0.5"
-                        title={tool}
-                      >
-                        {tool}
-                      </Badge>
-                    ))}
-                  </div>
-                </CardContent>
-              </Card>
-            ))}
-          </div>
-        )}
-      </div>
+      {preview ? (
+        <SkillPreviewDialog
+          skillId={preview.skillId}
+          type={preview.type}
+          version={preview.version}
+          open={!!preview}
+          onOpenChange={(open) => {
+            if (!open) setPreview(null);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -414,18 +670,61 @@ export default function AgentsOrgChartPage() {
                     >
                       <p className="font-medium text-foreground text-sm">Read more (advanced)</p>
                       <p>
-                        Roles live in the same user-store file as staff roles with{" "}
-                        <code className="font-mono bg-muted px-1 rounded">agentic: true</code>. They are
-                        hidden from Security → Roles but still assignable on Users.
+                        Registry:{" "}
+                        <code className="font-mono bg-muted px-1 rounded">shared/agent-types.ts</code>.
+                        Skill trees:{" "}
+                        <code className="font-mono bg-muted px-1 rounded">
+                          agent-skills/&lt;type&gt;/&lt;skill&gt;/vX.Y/
+                        </code>
+                        .
                       </p>
                       <p>
-                        Tool counts and card lists come from{" "}
-                        <code className="font-mono bg-muted px-1 rounded">allowedToolNames</code> (MCP
-                        catalog gates). Org chart hierarchy is fixed in code (
+                        Bots download via{" "}
+                        <code className="font-mono bg-muted px-1 rounded">GET /api/agent-skills/…/bundle</code>{" "}
+                        with a shared skills-read token (Steward mints on Evals). Pin changes emit{" "}
+                        <code className="font-mono bg-muted px-1 rounded">agent_skill_pins_changed</code>{" "}
+                        — never tokens in webhook payloads.
+                      </p>
+                      <p>
+                        MCP RBAC roles stay in{" "}
                         <code className="font-mono bg-muted px-1 rounded">
                           shared/agentic-swarm-roles.ts
                         </code>
-                        ).
+                        ; there is no hard type↔role link.
+                      </p>
+                    </PopoverContent>
+                  </Popover>
+                ) : activeTab === "evals" ? (
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-7 w-7 shrink-0"
+                        aria-label="Read more (advanced)"
+                        data-testid="button-agents-evals-advanced-info"
+                      >
+                        <IconInfoCircle className="h-4 w-4 text-muted-foreground" />
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent
+                      align="start"
+                      className="w-80 space-y-2 text-xs text-muted-foreground leading-relaxed"
+                    >
+                      <p className="font-medium text-foreground text-sm">Read more (advanced)</p>
+                      <p>
+                        Ingest{" "}
+                        <code className="font-mono bg-muted px-1 rounded">
+                          POST /api/admin/agent-evals/ingest
+                        </code>{" "}
+                        with eval-ingest Bearer only; duplicate{" "}
+                        <code className="font-mono">run_id</code> → 409. Ledger:{" "}
+                        <code className="font-mono bg-muted px-1 rounded">data/agent-evals.db</code>.
+                      </p>
+                      <p>
+                        Two machine secrets: skills-read (GET skills) and eval-ingest (POST results).
+                        Rows carry <code className="font-mono">site</code> and exact{" "}
+                        <code className="font-mono">skill_version</code>.
                       </p>
                     </PopoverContent>
                   </Popover>
@@ -531,8 +830,15 @@ export default function AgentsOrgChartPage() {
               <p className="text-sm text-muted-foreground">
                 {activeTab === "orgchart" ? (
                   <>
-                    MCP swarm connectors — not staff CMS roles. Assign them on Security → Users to unlock{" "}
+                    Orchestrator leads Ideator, Writer, and Reviewer. Expand a type; click a skill to
+                    preview. MCP roles are chosen separately on{" "}
                     <code className="text-xs font-mono bg-muted px-1 rounded">/mcp/role/…</code>.
+                  </>
+                ) : activeTab === "evals" ? (
+                  <>
+                    Blinded skill-run results from outside Caxton
+                    {siteLabel ? ` (default: ${siteLabel})` : ""}. Outcomes is human proposal review —
+                    different.
                   </>
                 ) : activeTab === "outcomes" ? (
                   <>
@@ -589,6 +895,7 @@ export default function AgentsOrgChartPage() {
             (params.id ? <ProposalDetailPanel id={params.id} /> : <ProposalListPanel />)}
           {activeTab === "outcomes" &&
             (params.id ? <ProposalDetailPanel id={params.id} /> : <AgentsOutcomesPanel />)}
+          {activeTab === "evals" && <AgentsEvalsPanel />}
           {activeTab === "rules" && <AgentsRulesPanel />}
           {activeTab === "webhooks" && <EventWebhooksPanel tab="hooks" />}
           {activeTab === "webhook-logs" && <EventWebhooksPanel tab="logs" />}

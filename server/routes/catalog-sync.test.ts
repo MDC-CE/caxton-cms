@@ -46,7 +46,7 @@ beforeEach(async () => {
   getStatus.mockReset();
   getStatus.mockResolvedValue({
     available: true,
-    collections: [{ name: "ce-catalog-descriptions", points_count: 4 }],
+    collections: [{ name: "ce-catalog-descriptions", rows: 4, bytes: 0 }],
   });
   syncPlaygroundCatalog.mockResolvedValue({
     items: 3,

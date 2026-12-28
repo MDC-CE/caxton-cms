@@ -43,6 +43,7 @@ import { clearSiteSqliteCacheForTests, getSiteSqlite } from "../db";
 import { buildServerPageTracking } from "../tracking-page-context";
 import { getSiteConfigs } from "../site-config";
 import type { ContentEvent } from "./types";
+import { toContentRootName } from "@shared/paths";
 
 const TEST_SITE = `site_event-webhooks-test-${Date.now()}`;
 
@@ -655,6 +656,33 @@ describe("event-webhooks", () => {
       expect(EVENT_WEBHOOK_ALLOWLIST).toContain(type);
       expect(filterKeysForEventType(type)).toEqual(filterKeysForEventType("proposal_created"));
     }
+  });
+
+  it("allowlists proposal_review_requested with proposal filters and payload keys", () => {
+    expect(EVENT_WEBHOOK_ALLOWLIST).toContain("proposal_review_requested");
+    expect(filterKeysForEventType("proposal_review_requested")).toEqual(
+      filterKeysForEventType("proposal_created"),
+    );
+    const slim = slimEventForWebhook(
+      baseEvent({
+        type: "proposal_review_requested",
+        payload: {
+          proposal_id: "p1",
+          attention: "blocked",
+          open_blocker_count: 1,
+          kind: "edits",
+          blocker_id: 9,
+          secret: "no",
+        },
+      }),
+    );
+    expect(slim.payload).toEqual({
+      proposal_id: "p1",
+      attention: "blocked",
+      open_blocker_count: 1,
+      kind: "edits",
+      blocker_id: 9,
+    });
   });
 
   it("slimEventForWebhook passes blocker fields through and cuts off long text", () => {
@@ -1302,7 +1330,7 @@ describe("event-webhooks", () => {
     vi.mocked(getSiteConfigs).mockReturnValue([
       { domain: "test.example", contentFolder: tmpRoot },
     ]);
-    const site = path.relative(process.cwd(), tmpRoot);
+    const site = toContentRootName(tmpRoot);
     const event = baseEvent({
       type: "entry_common_saved",
       site,
@@ -1365,7 +1393,7 @@ describe("event-webhooks", () => {
     vi.mocked(getSiteConfigs).mockReturnValue([
       { domain: "test.example", contentFolder: tmpRoot },
     ]);
-    const site = path.relative(process.cwd(), tmpRoot);
+    const site = toContentRootName(tmpRoot);
     const dir = path.join(tmpRoot, "workshop", "el-mapa");
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(

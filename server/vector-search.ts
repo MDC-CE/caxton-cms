@@ -1,47 +1,81 @@
-import { QdrantClient } from "@qdrant/js-client-rest";
+import type { Connection, Table } from "@lancedb/lancedb";
+import { getProjectRoot } from "@shared/paths";
 import { createHash } from "crypto";
+import fs from "fs";
 import path from "path";
 import { CATALOG_CHUNKS_DB_NAME } from "@shared/playground-catalog";
 import { setJobState } from "./db-job-state";
 import { child } from "./logger";
 const log = child({ module: "vector-search" });
 
-
-
-const QDRANT_URL = process.env.QDRANT_URL || "http://localhost:6333";
+/** Relative to the durable project root (WEBLIFY_PROJECT_ROOT), not the engine package cwd. */
+const DEFAULT_LANCEDB_PATH = ".cache/lancedb";
 const VECTOR_SIZE = 384;
 const EMBEDDING_MODEL = "Xenova/all-MiniLM-L6-v2";
 const BATCH_SIZE = 32;
-const SCROLL_PAGE = 1000;
-const DELETE_CHUNK = 1000;
+const DELETE_CHUNK = 500;
+/** Single-row upserts (proposal index) between compactions of one table. */
+const UPSERTS_PER_OPTIMIZE = 50;
+/** Versions newer than this survive optimize so in-flight reads in another process keep their files. */
+const VERSION_RETENTION_MS = 10 * 60_000;
 
 const AVAILABILITY_TTL_MS = 30_000;
 
-let qdrantClient: QdrantClient | null = null;
+export type VectorStoreUnavailableReason = "module_load" | "storage_not_writable" | "open_failed";
+
+type LanceModule = typeof import("@lancedb/lancedb");
+type ArrowModule = typeof import("apache-arrow");
+
+let _dbPath = process.env.LANCEDB_PATH || DEFAULT_LANCEDB_PATH;
+let _connection: Promise<{ lance: LanceModule; conn: Connection }> | null = null;
+let _schema: unknown = null;
+const _tables = new Map<string, Table>();
+const _upsertsSinceOptimize = new Map<string, number>();
+
 let _embedder: ((texts: string[]) => Promise<number[][]>) | null = null;
 let _embedderLoading: Promise<void> | null = null;
 let _available: boolean | null = null;
 let _availabilityCheckedAt = 0;
-const recoveredListeners: Array<() => void> = [];
+let _unavailable: { reason: VectorStoreUnavailableReason; error: string } | null = null;
+let _simulatedFailure: VectorStoreUnavailableReason | null = null;
 const missingWarned = new Set<string>();
 
-function getQdrantClient(): QdrantClient {
-  if (!qdrantClient) {
-    qdrantClient = new QdrantClient({ url: QDRANT_URL });
+class VectorStoreUnavailableError extends Error {
+  constructor(
+    readonly reason: VectorStoreUnavailableReason,
+    message: string,
+  ) {
+    super(message);
   }
-  return qdrantClient;
 }
 
-/** Test hook: swap the Qdrant client and embedder. */
+function resetConnection(): void {
+  _tables.forEach((t) => {
+    try {
+      t.close();
+    } catch {
+      /* already closed */
+    }
+  });
+  _tables.clear();
+  _upsertsSinceOptimize.clear();
+  _connection = null;
+}
+
+/** Test hook: point the store at a temp dir, swap the embedder, or simulate a load failure. */
 export function __setVectorSearchTestDoubles(doubles: {
-  client?: unknown;
+  dbPath?: string;
   embedder?: (texts: string[]) => Promise<number[][]>;
+  unavailable?: VectorStoreUnavailableReason;
 } | null): void {
-  qdrantClient = (doubles?.client as QdrantClient | undefined) ?? null;
+  resetConnection();
+  _dbPath = doubles?.dbPath ?? (process.env.LANCEDB_PATH || DEFAULT_LANCEDB_PATH);
   _embedder = doubles?.embedder ?? null;
   _embedderLoading = null;
   _available = null;
   _availabilityCheckedAt = 0;
+  _unavailable = null;
+  _simulatedFailure = doubles?.unavailable ?? null;
   missingWarned.clear();
 }
 
@@ -75,24 +109,83 @@ async function getEmbedder(): Promise<(texts: string[]) => Promise<number[][]>> 
   return _embedder!;
 }
 
-function setAvailability(next: boolean): void {
-  const wasDown = _available === false;
+function absoluteDbPath(): string {
+  return path.resolve(getProjectRoot(), _dbPath);
+}
+
+async function getConnection(): Promise<{ lance: LanceModule; conn: Connection }> {
+  if (_simulatedFailure) {
+    throw new VectorStoreUnavailableError(_simulatedFailure, `Simulated ${_simulatedFailure}`);
+  }
+  if (!_connection) {
+    _connection = (async () => {
+      let lance: LanceModule;
+      try {
+        lance = await import("@lancedb/lancedb");
+      } catch (err) {
+        throw new VectorStoreUnavailableError("module_load", err instanceof Error ? err.message : String(err));
+      }
+      const dir = absoluteDbPath();
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        fs.accessSync(dir, fs.constants.W_OK);
+      } catch (err) {
+        throw new VectorStoreUnavailableError(
+          "storage_not_writable",
+          `${dir}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      try {
+        const conn = await lance.connect(dir, { readConsistencyInterval: 0 });
+        return { lance, conn };
+      } catch (err) {
+        throw new VectorStoreUnavailableError("open_failed", err instanceof Error ? err.message : String(err));
+      }
+    })();
+    _connection.catch(() => {
+      _connection = null;
+    });
+  }
+  return _connection;
+}
+
+async function getSchema(): Promise<unknown> {
+  if (_schema) return _schema;
+  const arrow: ArrowModule = await import("apache-arrow");
+  _schema = new arrow.Schema([
+    new arrow.Field("id", new arrow.Utf8(), false),
+    new arrow.Field(
+      "vector",
+      new arrow.FixedSizeList(VECTOR_SIZE, new arrow.Field("item", new arrow.Float32(), true)),
+      false,
+    ),
+    new arrow.Field("key", new arrow.Utf8(), true),
+    new arrow.Field("slug", new arrow.Utf8(), true),
+    new arrow.Field("locale", new arrow.Utf8(), true),
+    new arrow.Field("status", new arrow.Utf8(), true),
+    new arrow.Field("text_hash", new arrow.Utf8(), true),
+    // MDC catalog columns: description kind, Destiny program code and row position
+    // (full-replace catalog/FAQ tables written by indexItems).
+    new arrow.Field("kind", new arrow.Utf8(), true),
+    new arrow.Field("destiny_code", new arrow.Utf8(), true),
+    new arrow.Field("idx", new arrow.Int32(), true),
+  ]);
+  return _schema;
+}
+
+function setAvailability(next: boolean, failure?: { reason: VectorStoreUnavailableReason; error: string }): void {
+  const changed = _available !== next;
   _available = next;
   _availabilityCheckedAt = Date.now();
-  if (wasDown && next) {
-    for (const cb of recoveredListeners) {
-      try {
-        cb();
-      } catch (err) {
-        log.warn({ err }, "[vector-search] Recovery listener failed");
-      }
-    }
+  _unavailable = next ? null : failure ?? _unavailable;
+  if (changed && !next && _unavailable) {
+    log.error(_unavailable, "[vector-search] Vector store unavailable — search falls back to keywords");
   }
 }
 
-/** Called when Qdrant goes from unreachable to reachable (seen by this process). */
-export function onQdrantRecovered(cb: () => void): void {
-  recoveredListeners.push(cb);
+function failureOf(err: unknown): { reason: VectorStoreUnavailableReason; error: string } {
+  if (err instanceof VectorStoreUnavailableError) return { reason: err.reason, error: err.message };
+  return { reason: "open_failed", error: err instanceof Error ? err.message : String(err) };
 }
 
 export async function isAvailable(): Promise<boolean> {
@@ -101,13 +194,17 @@ export async function isAvailable(): Promise<boolean> {
     return _available;
   }
   try {
-    const client = getQdrantClient();
-    await client.getCollections();
+    await getConnection();
     setAvailability(true);
-  } catch {
-    setAvailability(false);
+  } catch (err) {
+    setAvailability(false, failureOf(err));
   }
   return _available as boolean;
+}
+
+/** Why the store is unavailable (null while it is healthy or never checked). */
+export function getUnavailableReason(): { reason: VectorStoreUnavailableReason; error: string } | null {
+  return _available === false ? _unavailable : null;
 }
 
 function resetAvailabilityCache(): void {
@@ -116,46 +213,27 @@ function resetAvailabilityCache(): void {
 
 export interface VectorSearchCollectionStatus {
   name: string;
-  points_count: number;
+  rows: number;
+  bytes: number;
 }
 
 export interface VectorSearchStatus {
   available: boolean;
-  url: string;
-  host: string;
-  port: number;
+  storage_path: string;
   embedding_model: string;
   vector_size: number;
   distance: "Cosine";
   error: string | null;
+  error_reason: VectorStoreUnavailableReason | null;
   collections: VectorSearchCollectionStatus[];
   embedder_loaded: boolean;
 }
 
-function parseQdrantEndpoint(url: string): { host: string; port: number } {
-  try {
-    const parsed = new URL(url);
-    const host = parsed.hostname || "localhost";
-    const port =
-      parsed.port !== ""
-        ? Number(parsed.port)
-        : parsed.protocol === "https:"
-          ? 443
-          : 6333;
-    return { host, port: Number.isFinite(port) ? port : 6333 };
-  } catch {
-    return { host: "localhost", port: 6333 };
-  }
-}
-
-/** Fresh Qdrant health check for admin UI — bypasses the availability TTL cache. */
+/** Fresh health check for the admin UI — bypasses the availability TTL cache. */
 export async function getStatus(): Promise<VectorSearchStatus> {
   resetAvailabilityCache();
-  const { host, port } = parseQdrantEndpoint(QDRANT_URL);
-  const base: Omit<VectorSearchStatus, "available" | "error" | "collections"> = {
-    url: QDRANT_URL,
-    host,
-    port,
+  const base: Omit<VectorSearchStatus, "available" | "error" | "error_reason" | "collections"> = {
+    storage_path: absoluteDbPath(),
     embedding_model: EMBEDDING_MODEL,
     vector_size: VECTOR_SIZE,
     distance: "Cosine",
@@ -163,117 +241,139 @@ export async function getStatus(): Promise<VectorSearchStatus> {
   };
 
   try {
-    const client = getQdrantClient();
-    const listed = await client.getCollections();
+    const { conn } = await getConnection();
+    const names = await conn.tableNames();
     const collections: VectorSearchCollectionStatus[] = [];
-
-    for (const col of listed.collections ?? []) {
+    for (const name of names) {
       try {
-        const info = await client.getCollection(col.name);
-        collections.push({
-          name: col.name,
-          points_count: info.points_count ?? 0,
-        });
+        const stats = await (await openTable(name)).stats();
+        collections.push({ name, rows: stats.numRows, bytes: stats.totalBytes });
       } catch {
-        collections.push({ name: col.name, points_count: 0 });
+        collections.push({ name, rows: 0, bytes: 0 });
       }
     }
-
     setAvailability(true);
-
-    return {
-      ...base,
-      available: true,
-      error: null,
-      collections,
-    };
+    return { ...base, available: true, error: null, error_reason: null, collections };
   } catch (err) {
-    setAvailability(false);
-    return {
-      ...base,
-      available: false,
-      error: err instanceof Error ? err.message : String(err),
-      collections: [],
-    };
+    const failure = failureOf(err);
+    setAvailability(false, failure);
+    return { ...base, available: false, error: failure.error, error_reason: failure.reason, collections: [] };
   }
 }
 
-/** Site-scoped collection name: `<contentFolder>__<dbName>`. Accepts a folder name or a content root path. */
+/** Bare database-name table used by the MDC playground catalog/FAQ full-replace index. */
+export function legacyCollectionName(dbName: string): string {
+  return dbName;
+}
+
+/** Site-scoped table name: `<contentFolder>__<dbName>`. Accepts a folder name or a content root path. */
 export function siteCollectionName(contentFolderOrRoot: string, dbName: string): string {
   const folder = path.basename(contentFolderOrRoot).replace(/[^A-Za-z0-9_-]+/g, "-");
   return `${folder}__${dbName}`;
 }
 
-/** Pre-site-scoping collection name (bare database name). */
-export function legacyCollectionName(dbName: string): string {
-  return dbName;
+function isMissingTableError(err: unknown): boolean {
+  const text = err instanceof Error ? err.message : String(err);
+  return /was not found|not found|does not exist/i.test(text);
 }
 
-function isMissingCollectionError(err: unknown): boolean {
-  const e = err as { status?: number; message?: string; data?: { status?: { error?: string } } } | null;
-  if (!e) return false;
-  if (e.status === 404) return true;
-  const text = `${e.message ?? ""} ${e.data?.status?.error ?? ""}`;
-  return /doesn't exist|not found/i.test(text);
+async function openTable(name: string): Promise<Table> {
+  const cached = _tables.get(name);
+  if (cached?.isOpen()) return cached;
+  const { conn } = await getConnection();
+  const table = await conn.openTable(name);
+  _tables.set(name, table);
+  return table;
+}
+
+/** Open the table, or null when it does not exist. Throws when the store is unavailable. */
+async function openTableIfExists(name: string): Promise<Table | null> {
+  try {
+    return await openTable(name);
+  } catch (err) {
+    if (err instanceof VectorStoreUnavailableError) throw err;
+    if (isMissingTableError(err)) {
+      _tables.delete(name);
+      return null;
+    }
+    throw err;
+  }
+}
+
+/** Columns every table must have; older tables without them are rebuilt on the next write. */
+const REQUIRED_COLUMNS = ["id", "vector", "key", "slug", "locale", "status", "text_hash", "kind", "destiny_code", "idx"];
+
+async function hasCurrentSchema(table: Table): Promise<boolean> {
+  try {
+    const schema = (await table.schema()) as { fields: Array<{ name: string }> };
+    const names = new Set(schema.fields.map((f) => f.name));
+    return REQUIRED_COLUMNS.every((c) => names.has(c));
+  } catch {
+    return true;
+  }
+}
+
+async function ensureTable(name: string): Promise<Table> {
+  const existing = await openTableIfExists(name);
+  if (existing && (await hasCurrentSchema(existing))) return existing;
+  if (existing) {
+    log.warn({ name }, "[vector-search] Table schema is out of date; rebuilding it");
+    await dropTable(name);
+  }
+  const { conn } = await getConnection();
+  const table = await conn.createEmptyTable(name, (await getSchema()) as never, { mode: "create", existOk: true });
+  _tables.set(name, table);
+  log.info(`[vector-search] Created table "${name}" (size=${VECTOR_SIZE})`);
+  return table;
 }
 
 export async function collectionExists(name: string): Promise<boolean> {
-  const client = getQdrantClient();
-  const res = await client.collectionExists(name);
-  return Boolean((res as { exists?: boolean }).exists);
+  return (await openTableIfExists(name)) !== null;
 }
 
-/** Point count, or null when the collection does not exist. Throws when Qdrant is unreachable. */
+/** Row count, or null when the table does not exist. Throws when the store is unavailable. */
 export async function getCollectionPointCount(name: string): Promise<number | null> {
-  const client = getQdrantClient();
+  const table = await openTableIfExists(name);
+  if (!table) return null;
   try {
-    const info = await client.getCollection(name);
-    return info.points_count ?? 0;
+    return await table.countRows();
   } catch (err) {
-    if (isMissingCollectionError(err)) return null;
+    if (isMissingTableError(err)) {
+      _tables.delete(name);
+      return null;
+    }
     throw err;
   }
 }
 
 export async function listCollections(): Promise<string[]> {
-  const client = getQdrantClient();
-  const listed = await client.getCollections();
-  return (listed.collections ?? []).map((c) => c.name);
+  const { conn } = await getConnection();
+  return conn.tableNames();
+}
+
+async function dropTable(name: string): Promise<void> {
+  const { conn } = await getConnection();
+  const cached = _tables.get(name);
+  _tables.delete(name);
+  _upsertsSinceOptimize.delete(name);
+  try {
+    cached?.close();
+  } catch {
+    /* already closed */
+  }
+  await conn.dropTable(name);
 }
 
 /** Best effort — never throws. */
 export async function deleteCollection(name: string): Promise<boolean> {
   try {
-    const client = getQdrantClient();
     if (!(await collectionExists(name))) return false;
-    await client.deleteCollection(name);
-    log.info(`[vector-search] Deleted collection "${name}"`);
+    await dropTable(name);
+    log.info(`[vector-search] Deleted table "${name}"`);
     return true;
   } catch (err) {
     log.warn({ err, name }, "[vector-search] deleteCollection failed");
     return false;
-  }
-}
-
-async function createCollection(name: string): Promise<void> {
-  await getQdrantClient().createCollection(name, {
-    vectors: { size: VECTOR_SIZE, distance: "Cosine" },
-  });
-  log.info(`[vector-search] Created collection "${name}" (size=${VECTOR_SIZE})`);
-}
-
-async function ensureCollection(name: string): Promise<void> {
-  const client = getQdrantClient();
-  if (!(await collectionExists(name))) {
-    await createCollection(name);
-    return;
-  }
-  const info = await client.getCollection(name);
-  const existingSize = (info.config?.params?.vectors as { size?: number } | undefined)?.size;
-  if (existingSize !== undefined && existingSize !== VECTOR_SIZE) {
-    log.info(`[vector-search] Collection "${name}" has vector size ${existingSize}, expected ${VECTOR_SIZE} — recreating`);
-    await client.deleteCollection(name);
-    await createCollection(name);
   }
 }
 
@@ -319,18 +419,44 @@ async function generateEmbeddings(texts: string[]): Promise<number[][]> {
   return embed(texts);
 }
 
-function toQdrantId(raw: unknown, fallback: number): number | string {
-  if (raw === undefined || raw === null) return fallback;
-  const str = String(raw);
-  const asNum = Number(str);
-  if (Number.isInteger(asNum) && asNum > 0 && String(asNum) === str) return asNum;
-  const h = createHash("md5").update(str).digest("hex");
-  return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20,32)}`;
+function sqlString(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
 }
 
-function itemId(item: Record<string, unknown>, index: number): number | string {
-  const raw = item.slug ?? item.id;
-  return toQdrantId(raw, index + 1);
+type Row = {
+  id: string;
+  vector: number[];
+  key: string | null;
+  slug: string;
+  locale: string | null;
+  status: string | null;
+  text_hash: string | null;
+  kind: string | null;
+  destiny_code: string | null;
+  idx: number | null;
+};
+
+function itemKind(item: Record<string, unknown>): string | null {
+  return typeof item.kind === "string" && item.kind ? item.kind : null;
+}
+
+function itemDestinyCode(item: Record<string, unknown>): string | null {
+  return item.destiny_code != null && String(item.destiny_code).trim() ? String(item.destiny_code) : null;
+}
+
+function toRow(key: string, hash: string, item: Record<string, unknown>, vector: number[]): Row {
+  return {
+    id: key,
+    vector,
+    key,
+    slug: String(item.slug ?? item.id ?? ""),
+    locale: itemLocale(item),
+    status: typeof item.status === "string" ? item.status : null,
+    text_hash: hash,
+    kind: itemKind(item),
+    destiny_code: itemDestinyCode(item),
+    idx: null,
+  };
 }
 
 /** Identity stored beside the vector. Meaning stays in the embedding. */
@@ -340,42 +466,43 @@ export function pointPayload(item: Record<string, unknown>, index: number): Reco
     slug: String(item.slug ?? item.id ?? index),
     locale: itemLocale(item),
   };
-  if (typeof item.kind === "string" && item.kind) payload.kind = item.kind;
-  if (item.destiny_code != null && String(item.destiny_code).trim()) {
-    payload.destiny_code = String(item.destiny_code);
-  }
+  const kind = itemKind(item);
+  if (kind) payload.kind = kind;
+  const code = itemDestinyCode(item);
+  if (code) payload.destiny_code = code;
   return payload;
 }
 
+/** SQL filter for locale / kind / Destiny codes, or undefined when nothing filters. */
 export function vectorSearchFilter(options: {
   locale?: string;
   kind?: string;
   destinyCodes?: string[];
-}): { must: Array<{ key: string; match: { value?: string; any?: string[] } }> } | undefined {
-  const must: Array<{ key: string; match: { value?: string; any?: string[] } }> = [];
-  if (options.locale) must.push({ key: "locale", match: { value: options.locale } });
-  if (options.kind) must.push({ key: "kind", match: { value: options.kind } });
+}): string | undefined {
+  const clauses: string[] = [];
+  if (options.locale) clauses.push(`locale = ${sqlString(options.locale)}`);
+  if (options.kind) clauses.push(`kind = ${sqlString(options.kind)}`);
   const codes = (options.destinyCodes ?? []).map((code) => code.trim()).filter(Boolean);
-  if (codes.length > 0) must.push({ key: "destiny_code", match: { any: codes } });
-  return must.length > 0 ? { must } : undefined;
+  if (codes.length > 0) clauses.push(`destiny_code IN (${codes.map(sqlString).join(", ")})`);
+  return clauses.length > 0 ? clauses.join(" AND ") : undefined;
 }
 
-function pointPayloadForSync(
-  item: Record<string, unknown>,
-  key: string,
-  hash: string,
-): Record<string, unknown> {
-  const payload: Record<string, unknown> = {
-    key,
-    slug: String(item.slug ?? item.id ?? ""),
-    locale: itemLocale(item),
-    text_hash: hash,
-  };
-  if (typeof item.kind === "string" && item.kind) payload.kind = item.kind;
-  if (item.destiny_code != null && String(item.destiny_code).trim()) {
-    payload.destiny_code = String(item.destiny_code);
+async function upsertRows(table: Table, rows: Row[]): Promise<void> {
+  const { lance } = await getConnection();
+  const data = lance.makeArrowTable(rows, { schema: (await getSchema()) as never });
+  await table.mergeInsert("id").whenMatchedUpdateAll().whenNotMatchedInsertAll().execute(data);
+}
+
+async function optimizeTable(name: string, table: Table): Promise<void> {
+  try {
+    await table.optimize({ cleanupOlderThan: new Date(Date.now() - VERSION_RETENTION_MS) });
+    _upsertsSinceOptimize.set(name, 0);
+  } catch (err) {
+    // Another writer compacting the same table at once wins; the next write retries.
+    const conflict = /commit conflict/i.test(err instanceof Error ? err.message : String(err));
+    if (conflict) log.debug({ name }, "[vector-search] optimize skipped (concurrent compaction)");
+    else log.warn({ err, name }, "[vector-search] optimize failed");
   }
-  return payload;
 }
 
 export interface SyncIndexResult {
@@ -387,14 +514,14 @@ export interface SyncIndexResult {
 }
 
 export interface SyncIndexOptions {
-  /** Delete the collection first and embed every item. */
+  /** Drop the table first and embed every item. */
   rebuild?: boolean;
   onProgress?: (embedded: number, toEmbed: number) => void;
 }
 
 /**
- * Bring `collection` in line with `items`: embed only new or changed rows
- * (by text_hash), delete rows that are gone. Throws when Qdrant is unreachable.
+ * Bring table `collection` in line with `items`: embed only new or changed rows
+ * (by text_hash), delete rows that are gone. Throws when the store is unavailable.
  */
 export async function syncIndex(
   collection: string,
@@ -402,78 +529,41 @@ export async function syncIndex(
   fields: string[],
   opts: SyncIndexOptions = {},
 ): Promise<SyncIndexResult> {
-  const client = getQdrantClient();
+  if (opts.rebuild && (await collectionExists(collection))) await dropTable(collection);
+  const table = await ensureTable(collection);
 
-  if (opts.rebuild) {
-    if (await collectionExists(collection)) await client.deleteCollection(collection);
-    await createCollection(collection);
-  } else {
-    await ensureCollection(collection);
-  }
-
-  const desired = new Map<string, {
-    id: number | string;
-    key: string;
-    hash: string;
-    text: string;
-    item: Record<string, unknown>;
-  }>();
+  const desired = new Map<string, { key: string; hash: string; text: string; item: Record<string, unknown> }>();
   for (const item of items) {
     const key = vectorItemKey(item, fields);
-    const id = toQdrantId(key, 0);
-    const idKey = String(id);
-    if (desired.has(idKey)) continue;
+    if (desired.has(key)) continue;
     const text = buildText(item, fields);
-    desired.set(idKey, { id, key, hash: textHash(text, fields), text, item });
+    desired.set(key, { key, hash: textHash(text, fields), text, item });
   }
 
-  const existing = new Map<string, { id: number | string; hash: unknown }>();
+  const existing = new Map<string, unknown>();
   if (!opts.rebuild) {
-    let offset: unknown = undefined;
-    do {
-      const page = await client.scroll(collection, {
-        limit: SCROLL_PAGE,
-        offset: offset as string | number | undefined,
-        with_payload: ["text_hash"],
-        with_vector: false,
-      });
-      for (const p of page.points ?? []) {
-        const payload = p.payload as Record<string, unknown> | null | undefined;
-        existing.set(String(p.id), { id: p.id, hash: payload?.text_hash });
-      }
-      offset = page.next_page_offset;
-    } while (offset !== null && offset !== undefined);
+    const rows = (await table.query().select(["id", "text_hash"]).toArray()) as Array<{ id: string; text_hash: unknown }>;
+    for (const r of rows) existing.set(String(r.id), r.text_hash);
   }
 
-  const toEmbed = [...desired.entries()]
-    .filter(([idKey, d]) => existing.get(idKey)?.hash !== d.hash)
-    .map(([, d]) => d);
-  const toDelete = [...existing.entries()]
-    .filter(([idKey]) => !desired.has(idKey))
-    .map(([, e]) => e.id);
+  const toEmbed = Array.from(desired.values()).filter((d) => existing.get(d.key) !== d.hash);
+  const toDelete = Array.from(existing.keys()).filter((id) => !desired.has(id));
 
   let embedded = 0;
   for (let start = 0; start < toEmbed.length; start += BATCH_SIZE) {
     const batch = toEmbed.slice(start, start + BATCH_SIZE);
     const vectors = await generateEmbeddings(batch.map((d) => d.text));
-    await client.upsert(collection, {
-      wait: true,
-      points: batch.map((d, i) => ({
-        id: d.id,
-        vector: vectors[i],
-        payload: pointPayloadForSync(d.item, d.key, d.hash),
-      })),
-    });
+    await upsertRows(table, batch.map((d, i) => toRow(d.key, d.hash, d.item, vectors[i])));
     embedded += batch.length;
     opts.onProgress?.(embedded, toEmbed.length);
   }
 
   for (let start = 0; start < toDelete.length; start += DELETE_CHUNK) {
-    await client.delete(collection, {
-      wait: true,
-      points: toDelete.slice(start, start + DELETE_CHUNK),
-    });
+    const chunk = toDelete.slice(start, start + DELETE_CHUNK);
+    await table.delete(`id IN (${chunk.map(sqlString).join(", ")})`);
   }
+
+  if (embedded + toDelete.length > 0) await optimizeTable(collection, table);
 
   const result: SyncIndexResult = {
     collection,
@@ -486,41 +576,35 @@ export async function syncIndex(
   return result;
 }
 
+/** Index one row now (proposal similarity index). Best effort — never throws. */
 export async function upsertItem(
-  dbName: string,
+  collection: string,
   item: Record<string, unknown>,
   fields: string[],
 ): Promise<void> {
   if (!(await isAvailable())) return;
   try {
-    await ensureCollection(dbName);
-    const client = getQdrantClient();
+    const table = await ensureTable(collection);
+    const key = vectorItemKey(item, fields);
     const text = buildText(item, fields);
     const [vector] = await generateEmbeddings([text]);
-    await client.upsert(dbName, {
-      points: [
-        {
-          id: itemId(item, 0),
-          vector,
-          payload: {
-            slug: String(item.slug ?? item.id ?? ""),
-            status: typeof item.status === "string" ? item.status : null,
-          },
-        },
-      ],
-    });
+    await upsertRows(table, [toRow(key, textHash(text, fields), item, vector)]);
+    const writes = (_upsertsSinceOptimize.get(collection) ?? 0) + 1;
+    _upsertsSinceOptimize.set(collection, writes);
+    if (writes >= UPSERTS_PER_OPTIMIZE) await optimizeTable(collection, table);
   } catch (err) {
-    log.warn({ err, dbName }, "[vector-search] upsertItem failed");
+    log.warn({ err, collection }, "[vector-search] upsertItem failed");
     resetAvailabilityCache();
   }
 }
 
 export interface SearchResult {
   slug: string;
+  /** Cosine similarity (1 - cosine distance); higher = closer meaning. */
   score: number;
-  /** Row key (see vectorItemKey); absent on legacy points. */
+  /** Row key (see vectorItemKey). */
   key?: string;
-  /** Row position; legacy points only. */
+  /** Row position; full-replace catalog/FAQ tables only. */
   _idx?: number;
   destiny_code?: string;
   kind?: string;
@@ -528,8 +612,31 @@ export interface SearchResult {
 
 export interface VectorSearchResponse {
   hits: SearchResult[];
-  /** Qdrant answered but the collection does not exist. */
+  /** The store answered but the table does not exist. */
   missingCollection: boolean;
+}
+
+const SEARCH_COLUMNS = ["key", "slug", "kind", "destiny_code", "idx", "_distance"];
+
+type SearchRow = {
+  key?: string | null;
+  slug?: string | null;
+  kind?: string | null;
+  destiny_code?: string | null;
+  idx?: number | null;
+  _distance?: number;
+};
+
+function toSearchResult(r: SearchRow): SearchResult {
+  const hit: SearchResult = {
+    slug: String(r.slug ?? r.key ?? ""),
+    score: 1 - Number(r._distance ?? 1),
+  };
+  if (typeof r.key === "string") hit.key = r.key;
+  if (typeof r.idx === "number") hit._idx = r.idx;
+  if (typeof r.destiny_code === "string") hit.destiny_code = r.destiny_code;
+  if (typeof r.kind === "string") hit.kind = r.kind;
+  return hit;
 }
 
 export async function search(
@@ -544,43 +651,36 @@ export async function search(
   }
 
   try {
-    const client = getQdrantClient();
+    const table = await openTableIfExists(collection);
+    if (!table) {
+      if (!missingWarned.has(collection)) {
+        missingWarned.add(collection);
+        log.warn({ collection }, `[vector-search] Table "${collection}" does not exist yet`);
+      }
+      return { hits: [], missingCollection: true };
+    }
 
     const [queryEmbedding] = await generateEmbeddings([query]);
-
-    const filter = vectorSearchFilter({ locale: localeFilter, kind: kindFilter });
-
-    const results = await client.search(collection, {
-      vector: queryEmbedding,
-      limit,
-      filter,
-      with_payload: true,
-    });
+    let q = table
+      .vectorSearch(queryEmbedding)
+      .distanceType("cosine")
+      .select(SEARCH_COLUMNS)
+      .limit(limit);
+    const where = vectorSearchFilter({ locale: localeFilter, kind: kindFilter });
+    if (where) q = q.where(where);
+    const rows = (await q.toArray()) as SearchRow[];
     missingWarned.delete(collection);
 
     return {
       missingCollection: false,
-      hits: results.map((r) => {
-        const payload = r.payload as Record<string, unknown> | null | undefined;
-        return {
-          slug: String(payload?.slug ?? r.id),
-          score: r.score,
-          key: typeof payload?.key === "string" ? payload.key : undefined,
-          _idx: typeof payload?._idx === "number" ? payload._idx : undefined,
-          destiny_code: typeof payload?.destiny_code === "string" ? payload.destiny_code : undefined,
-          kind: typeof payload?.kind === "string" ? payload.kind : undefined,
-        };
-      }),
+      hits: rows.map(toSearchResult),
     };
   } catch (err) {
-    if (isMissingCollectionError(err)) {
-      if (!missingWarned.has(collection)) {
-        missingWarned.add(collection);
-        log.warn({ collection }, `[vector-search] Collection "${collection}" does not exist yet`);
-      }
+    if (!(err instanceof VectorStoreUnavailableError) && isMissingTableError(err)) {
+      _tables.delete(collection);
       return { hits: [], missingCollection: true };
     }
-    log.error({ err: err }, `[vector-search] Search failed for "${collection}":`);
+    log.error({ err }, `[vector-search] Search failed for "${collection}":`);
     resetAvailabilityCache();
     return { hits: [], missingCollection: false };
   }
@@ -601,73 +701,39 @@ function errorDetail(err: unknown): string {
   return causeText ? `${err.message}: ${causeText}` : err.message;
 }
 
-async function replaceCollection(name: string): Promise<void> {
-  const client = getQdrantClient();
-  try {
-    await client.deleteCollection(name);
-  } catch {
-    // The collection may not exist yet.
-  }
-  try {
-    await client.createCollection(name, {
-      vectors: { size: VECTOR_SIZE, distance: "Cosine" },
-      optimizers_config: { indexing_threshold: 0 },
-    });
-  } catch (err) {
-    log.warn({ err }, "[vector-search] creating the collection without optimizer settings");
-    await client.createCollection(name, {
-      vectors: { size: VECTOR_SIZE, distance: "Cosine" },
-    });
-  }
-}
-
-type IndexPoint = {
-  id: number | string;
-  vector: number[];
-  payload: Record<string, unknown>;
-};
-
-async function upsertPoints(
-  name: string,
-  points: IndexPoint[],
-  skipped: string[],
-  streak: { count: number },
-): Promise<void> {
-  const client = getQdrantClient();
-  const finite = points.filter((point) => {
-    const ok = point.vector.length === VECTOR_SIZE && point.vector.every((value) => Number.isFinite(value));
-    if (!ok) skipped.push(String(point.payload.slug ?? point.id));
+/** Add rows; a rejected batch is split until the bad row is isolated and skipped. */
+async function addRows(table: Table, rows: Row[], skipped: string[], streak: { count: number }): Promise<void> {
+  const finite = rows.filter((row) => {
+    const ok = row.vector.length === VECTOR_SIZE && row.vector.every((value) => Number.isFinite(value));
+    if (!ok) skipped.push(row.slug || row.id);
     return ok;
   });
   if (finite.length === 0) return;
   try {
-    await client.upsert(name, { points: finite });
+    const { lance } = await getConnection();
+    await table.add(lance.makeArrowTable(finite, { schema: (await getSchema()) as never }));
     streak.count = 0;
   } catch (err) {
     if (finite.length === 1) {
       streak.count += 1;
       if (streak.count >= 5) throw err;
-      skipped.push(String(finite[0]?.payload.slug ?? finite[0]?.id));
-      log.warn({ err, slug: finite[0]?.payload.slug }, "[vector-search] skipped one description");
+      skipped.push(finite[0].slug || finite[0].id);
+      log.warn({ err, slug: finite[0].slug }, "[vector-search] skipped one row");
       return;
     }
     const mid = Math.ceil(finite.length / 2);
-    await upsertPoints(name, finite.slice(0, mid), skipped, streak);
-    await upsertPoints(name, finite.slice(mid), skipped, streak);
+    await addRows(table, finite.slice(0, mid), skipped, streak);
+    await addRows(table, finite.slice(mid), skipped, streak);
   }
 }
 
 /**
- * Full replace index for MDC playground catalog/FAQ sync (legacy bare collection name).
+ * Full replace index for MDC playground catalog/FAQ sync (bare database-name table).
  * Platform databases use syncIndex via the vector-index queue instead.
  */
-async function runIndex(
-  dbName: string,
-  items: Record<string, unknown>[],
-  fields: string[],
-): Promise<void> {
+async function runIndex(dbName: string, items: Record<string, unknown>[], fields: string[]): Promise<void> {
   if (!(await isAvailable())) {
-    log.info(`[vector-search] Qdrant not available — skipping index for "${dbName}"`);
+    log.info(`[vector-search] Vector store not available — skipping index for "${dbName}"`);
     return;
   }
   if (items.length === 0) {
@@ -684,42 +750,44 @@ async function runIndex(
 
   const name = legacyCollectionName(dbName);
   try {
-    // The live collection stopped accepting new rows after 160. Replace it, then
-    // keep going if a single row is rejected.
-    await replaceCollection(name);
+    if (await collectionExists(name)) await dropTable(name);
+    const table = await ensureTable(name);
     let indexed = 0;
     const skipped: string[] = [];
     const streak = { count: 0 };
 
     for (let start = 0; start < items.length; start += BATCH_SIZE) {
       const batch = items.slice(start, start + BATCH_SIZE);
-      const texts = batch.map((item) => buildText(item, fields));
-      const embeddings = await generateEmbeddings(texts);
-
-      const points = batch.map((item, i) => ({
-        id: itemId(item, start + i),
-        vector: embeddings[i] ?? [],
-        payload: pointPayload(item, start + i),
-      }));
-
-      await upsertPoints(name, points, skipped, streak);
-      indexed += batch.length;
-      setJobState(dbName, "index", {
-        status: "running",
-        fetched: indexed,
-        total: items.length,
+      const embeddings = await generateEmbeddings(batch.map((item) => buildText(item, fields)));
+      const rows: Row[] = batch.map((item, i) => {
+        const index = start + i;
+        const payload = pointPayload(item, index);
+        return {
+          id: String(index),
+          vector: embeddings[i] ?? [],
+          key: null,
+          slug: String(payload.slug),
+          locale: itemLocale(item),
+          status: typeof item.status === "string" ? item.status : null,
+          text_hash: null,
+          kind: itemKind(item),
+          destiny_code: itemDestinyCode(item),
+          idx: index,
+        };
       });
+      await addRows(table, rows, skipped, streak);
+      indexed += batch.length;
+      setJobState(dbName, "index", { status: "running", fetched: indexed, total: items.length });
       log.info(
-        `[vector-search] Indexed batch ${Math.floor(start / BATCH_SIZE) + 1} (${batch.length} items) for "${dbName}"`
+        `[vector-search] Indexed batch ${Math.floor(start / BATCH_SIZE) + 1} (${batch.length} items) for "${dbName}"`,
       );
     }
 
-    if (skipped.length > 50) {
-      throw new Error(`Skipped ${skipped.length} descriptions`);
-    }
+    if (skipped.length > 50) throw new Error(`Skipped ${skipped.length} rows`);
     if (skipped.length > 0) {
-      log.warn({ count: skipped.length, sample: skipped.slice(0, 20) }, "[vector-search] some descriptions were skipped");
+      log.warn({ count: skipped.length, sample: skipped.slice(0, 20) }, "[vector-search] some rows were skipped");
     }
+    await optimizeTable(name, table);
 
     setJobState(dbName, "index", {
       status: "done",
@@ -740,17 +808,13 @@ async function runIndex(
       error: errorDetail(err),
       finishedAt: new Date().toISOString(),
     });
-    log.error({ err: err }, `[vector-search] Failed to index "${dbName}":`);
+    log.error({ err }, `[vector-search] Failed to index "${dbName}":`);
     resetAvailabilityCache();
     throw err;
   }
 }
 
-export function indexItems(
-  dbName: string,
-  items: Record<string, unknown>[],
-  fields: string[],
-): Promise<void> {
+export function indexItems(dbName: string, items: Record<string, unknown>[], fields: string[]): Promise<void> {
   indexLatest.set(dbName, { items, fields });
   const existing = indexInFlight.get(dbName);
   if (existing) return existing;
@@ -790,26 +854,22 @@ export async function searchChunks(
   if (!(await isAvailable())) return [];
 
   try {
-    const client = getQdrantClient();
+    // Before the first nightly chunk index the table does not exist yet (SPEC-CAT2 E1).
+    const table = await openTableIfExists(legacyCollectionName(CATALOG_CHUNKS_DB_NAME));
+    if (!table) return [];
     const [queryEmbedding] = await generateEmbeddings([query]);
-    const results = await client.search(legacyCollectionName(CATALOG_CHUNKS_DB_NAME), {
-      vector: queryEmbedding,
-      limit,
-      filter: vectorSearchFilter({ locale: localeFilter, destinyCodes: codes }),
-      with_payload: true,
-    });
-    return results.map((r) => {
-      const payload = r.payload as Record<string, unknown> | null | undefined;
-      return {
-        slug: String(payload?.slug ?? r.id),
-        score: r.score,
-        destiny_code: typeof payload?.destiny_code === "string" ? payload.destiny_code : undefined,
-        kind: typeof payload?.kind === "string" ? payload.kind : undefined,
-      };
+    let q = table.vectorSearch(queryEmbedding).distanceType("cosine").select(SEARCH_COLUMNS).limit(limit);
+    const where = vectorSearchFilter({ locale: localeFilter, destinyCodes: codes });
+    if (where) q = q.where(where);
+    const rows = (await q.toArray()) as SearchRow[];
+    return rows.map((r) => {
+      const hit = toSearchResult(r);
+      delete hit.key;
+      delete hit._idx;
+      return hit;
     });
   } catch (err) {
-    // Before the first nightly chunk index the collection does not exist yet (SPEC-CAT2 E1).
-    if (isMissingCollectionError(err)) return [];
+    if (!(err instanceof VectorStoreUnavailableError) && isMissingTableError(err)) return [];
     log.error({ err }, "[vector-search] Chunk search failed");
     resetAvailabilityCache();
     return [];

@@ -47,8 +47,9 @@ marketing-content/.*-state.txt
 .env
 .env.local
 
-# Log files
+# Log files (includes Node/V8 isolate-*-v8.log dumps from --prof / --perf-basic-prof*)
 *.log
+isolate-*-v8.log
 
 # Lighthouse / PSI report JSON files (keep .gitkeep, ignore dated report files)
 reports/lighthouse/**/*.json
@@ -61,13 +62,16 @@ reports/lighthouse/**/*.json
 # Note: .cursor/rules/ should be committed if sharing team rules
 # .cursor/.cache/
 
-# Runtime cache (DB cache, ML models, Qdrant storage, migration checkpoints)
+# Runtime cache (DB cache, ML models, LanceDB vector index, migration checkpoints)
 .cache/
 
 # Local entry OG preview screenshots (also under site_*/ which is ignored)
 **/images/entry-previews/
 
-# Local dev state (site override, Qdrant binary, etc.)
+# Local clone of https://github.com/breatheco-de/caxton-evals (external harness; never commit)
+/caxton-evals/
+
+# Local dev state (site override, etc.)
 .local/
 .multisite-user-store.json
 # Site registry — runtime config; canonical copy in GCS (multisite-global/sites.yml)

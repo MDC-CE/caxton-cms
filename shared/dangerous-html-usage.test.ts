@@ -8,6 +8,8 @@ const ROOT = path.resolve(__dirname, "..");
 const ALLOWED_RAW_HTML = [
   { file: "client/src/components/ui/chart.tsx", expr: /^Object\.entries\(THEMES\)/ },
   { file: "client/src/pages/PagePreviewPage.tsx", expr: /^JSON\.stringify\(/ },
+  // Static icon SVG constants keyed by update kind (no content-driven HTML).
+  { file: "client/src/components/content/ContentUpdateTimeline.tsx", expr: /^KIND_ICON_SVG\[/ },
 ];
 
 function listTsx(dir: string): string[] {

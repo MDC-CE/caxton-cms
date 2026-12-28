@@ -68,7 +68,7 @@ async function reindexFromYaml(contentRoot: string, faqs: FaqBankRow[]): Promise
   if (!(await isAvailable())) {
     const status = await getStatus();
     console.warn(
-      `[sync-playground-faqs] Qdrant not available (${status.error || status.url}). YAML written (${faqs.length} rows); run POST /api/databases/${FAQ_DB_NAME}/reindex when Qdrant is up.`,
+      `[sync-playground-faqs] Vector store not available (${status.error || status.storage_path}). YAML written (${faqs.length} rows); run POST /api/databases/${FAQ_DB_NAME}/reindex when it is back.`,
     );
     return;
   }

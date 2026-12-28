@@ -7365,6 +7365,7 @@ export default function ContentTypeManagePage() {
       slug: entry.slug,
       title: entry.title,
       updated_at: entry.updated_at,
+      published_at: entry.published_at,
       urls: entry.urls,
     }));
 
@@ -7384,6 +7385,7 @@ export default function ContentTypeManagePage() {
           slug,
           title: String(item.title || slug),
           updated_at: item.updated_at,
+          published_at: item.published_at,
           urls,
         };
       })

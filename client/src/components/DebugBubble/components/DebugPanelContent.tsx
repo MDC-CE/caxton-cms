@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, ArrowLeft, ArrowRight, BarChart2, Blocks, Book, Bot, Brain, Braces, Check, ChevronDown, ChevronRight, ClipboardList, Cookie, Copy, Database, Github, Globe, Home, Image, Languages, LogOut, Map, Megaphone, Menu, MessageCircle, Moon, Palette, Pencil, Plus, RefreshCw, Route, Search, Settings, Stethoscope, Sun, Unlink, Link2, Users, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowRight, BarChart2, Blocks, Book, Bot, Brain, Braces, Check, ChevronDown, ChevronRight, CircleHelp, ClipboardList, Cookie, Copy, Database, Github, Globe, Home, Image, Languages, LogOut, Map, Megaphone, Menu, MessageCircle, Moon, Palette, Pencil, Plus, RefreshCw, Route, Search, Settings, Stethoscope, Sun, Unlink, Link2, Users, X } from "lucide-react";
 import { IconServer, IconShoppingBag, IconTargetArrow, IconShield, IconAlertTriangle, IconLayersIntersect, IconInfoCircle, IconSwitchHorizontal } from "@tabler/icons-react";
 import { useDebugAuth } from "@/hooks/useDebugAuth";
 import { useTranslation } from "react-i18next";
@@ -34,6 +34,7 @@ import {
   useGitHubUserConnection,
 } from "@/hooks/useGitHubUserConnection";
 import { ActivateGitHubLoginModal } from "./ActivateGitHubLoginModal";
+import { FirstAdminSetupPanel } from "./FirstAdminSetupPanel";
 import { ComponentsView, type RegistryComponentRow } from "./ComponentsView";
 import { VersioningView } from "./VersioningView";
 import { MenusView } from "./MenusView";
@@ -327,6 +328,9 @@ type StaffConnectorsResponse = {
   callbackUrl?: string | null;
   siteUrlLookSuspicious?: boolean;
   connectionTokenStaffAllowed?: boolean;
+  bootstrapOpen?: boolean;
+  hasExistingToken?: boolean;
+  education?: { summary?: string; advanced?: string[] };
 };
 
 const TOKEN_CMD = "npx caxton-cms token";
@@ -363,6 +367,8 @@ function StaffSignInPanel(props: {
 
   const githubAvailable = connectors?.githubLoginAvailable === true;
   const connectionTokenAllowed = connectors?.connectionTokenStaffAllowed !== false;
+  const bootstrapOpen = connectors?.bootstrapOpen === true;
+  const hasExistingToken = connectors?.hasExistingToken === true;
   const siteUrl = connectors?.siteUrl ?? null;
   const callbackUrl = connectors?.callbackUrl ?? null;
   const suspicious = connectors?.siteUrlLookSuspicious === true;
@@ -382,12 +388,28 @@ function StaffSignInPanel(props: {
           <AlertTriangle className="h-5 w-5 text-amber-600 dark:text-amber-400" />
         </div>
         <div className="flex-1 min-w-0">
+          {bootstrapOpen ? (
+            <FirstAdminSetupPanel
+              hasExistingToken={hasExistingToken}
+              githubAvailable={githubAvailable}
+              siteUrl={siteUrl}
+              callbackUrl={callbackUrl}
+              startGitHubLogin={props.startGitHubLogin}
+              isLoading={props.isLoading}
+              authError={props.authError}
+              onSessionReady={async (sessionToken) => {
+                props.setPendingAutoEditMode(true);
+                await props.validateManualToken(sessionToken);
+              }}
+            />
+          ) : (
+            <>
           <h3 className="font-semibold text-sm mb-1">Staff sign-in required</h3>
           {githubAvailable ? (
             <p className="text-xs text-muted-foreground mb-3">
               Staff sign-in uses GitHub. Only people pre-registered by an admin (or the first admin on an empty install) can get in. Your GitHub account must have a verified email.
             </p>
-          ) : (
+          ) : import.meta.env.DEV ? null : (
             <div className="mb-3 space-y-1.5">
               <p className="text-xs text-amber-800 dark:text-amber-200">
                 GitHub sign-in is not active on this site. Use a connection token from Caxton until you activate GitHub.
@@ -465,13 +487,15 @@ function StaffSignInPanel(props: {
               )}
             </Button>
           </div>
+          {connectionTokenAllowed ? (
           <Popover>
             <PopoverTrigger asChild>
               <button
                 type="button"
-                className="mt-2 text-xs text-muted-foreground underline-offset-2 hover:underline"
+                className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium text-foreground underline-offset-2 hover:underline"
                 data-testid="button-how-to-generate-token"
               >
+                <CircleHelp className="h-3.5 w-3.5 shrink-0" aria-hidden />
                 How to generate this token
               </button>
             </PopoverTrigger>
@@ -504,18 +528,23 @@ function StaffSignInPanel(props: {
                 </Button>
               </div>
               <p className="text-xs text-muted-foreground">
-                The terminal prints a new <span className="font-mono">wfy_…</span> token. Paste it here to sign in as staff, or use the same token for MCP (Cursor / Claude). Minting a new token invalidates the previous one.
+                The terminal prints a new <span className="font-mono">wfy_…</span> token. Paste it here to sign in as staff, or use the same token for MCP (Cursor / Claude). Minting a new token invalidates the previous one. First-admin setup on a new install uses the in-app flow instead.
               </p>
             </PopoverContent>
           </Popover>
+          ) : null}
+            </>
+          )}
         </div>
       </div>
+      {!bootstrapOpen ? (
       <ActivateGitHubLoginModal
         open={activateOpen}
         onOpenChange={setActivateOpen}
         siteUrl={siteUrl}
         callbackUrl={callbackUrl}
       />
+      ) : null}
     </div>
   );
 }
@@ -599,7 +628,11 @@ export function DebugPanelContent(props: DebugPanelContentProps) {
     setDetachConfirmOpen(true);
   }, []);
 
-  const { data: versionData } = useQuery<{ version: string; deployedAt?: string | null }>({
+  const { data: versionData } = useQuery<{
+    version: string;
+    deployedAt?: string | null;
+    actionsUrl?: string | null;
+  }>({
     queryKey: ["/api/version"],
     staleTime: Infinity,
   });
@@ -1360,14 +1393,24 @@ export function DebugPanelContent(props: DebugPanelContentProps) {
                     )}
                   </div>
                   {versionData?.version && (
-                    <span
-                      className="text-[10px] text-muted-foreground px-1 -mx-1"
+                    <a
+                      href={
+                        versionData.actionsUrl ||
+                        "https://github.com/breatheco-de/website-v3/actions/workflows/deploy-vps.yml"
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[10px] text-muted-foreground px-1 -mx-1 cursor-pointer hover:text-foreground hover:underline underline-offset-2 rounded"
                       data-testid="text-app-version"
-                      title={versionData.deployedAt || undefined}
+                      title={
+                        versionData.deployedAt
+                          ? `Deployed ${versionData.deployedAt} — open GitHub Actions`
+                          : "Open GitHub Actions"
+                      }
                     >
                       v{versionData.version}
                       {versionDeployedLabel ? ` · ${versionDeployedLabel}` : ""}
-                    </span>
+                    </a>
                   )}
                 </div>
                 <div className="flex items-center gap-1">

@@ -42,6 +42,7 @@ import {
   isReservedTemplateVariantSlug,
 } from "../shared-layout-paths";
 import { attachedOverlayStructureError, isEntryDetached, isSharedLayoutType } from "../shared-layout-entry";
+import { withStructureIntervenors } from "../staff-intervenors";
 import { hasAnyLiveLocale, liveLocaleFileName } from "../draft-entry";
 import { validateYamlIdentity } from "../validate-content-identity";
 import {
@@ -494,9 +495,15 @@ export async function promoteVariantWithOptionalTeardown(
         ok: false,
         code: "attached_draft_structure",
         error: `Cannot promote: ${structureErr}`,
-        details: {
-          property_path: Array.isArray(parsedForStructure?.sections) && parsedForStructure!.sections.length > 0 ? "sections" : "layout",
-        },
+        details: withStructureIntervenors(
+          {
+            property_path:
+              Array.isArray(parsedForStructure?.sections) && parsedForStructure!.sections.length > 0
+                ? "sections"
+                : "layout",
+          },
+          contentType,
+        ),
       };
     }
   }
@@ -659,6 +666,8 @@ export async function promoteVariantWithOptionalTeardown(
       mode: "publish",
       intent: "publish",
       isDraftWrite: false,
+      // DB-backed overlays: hydrate source fields + this draft's field_overrides for the gate.
+      variant: templateMode ? undefined : variantSlug,
     });
     if (seoGate) {
       if (seoGate.code === "schema_org_page_url_mismatch") {
@@ -772,6 +781,33 @@ export async function promoteVariantWithOptionalTeardown(
           message: `The ${locale} address "${chosenSlug}" looks ${looksLike} (${match.markers.join(", ")}). Published anyway; rename it with a redirect if that was not intended.`,
           fields: ["slug"],
         });
+      }
+    }
+
+    // Live address change on promote: old URL must already be in meta.redirects (same rule as rename).
+    if (!templateMode && liveContent && liveOwnSlug && chosenSlug && chosenSlug !== liveOwnSlug && !isNewLanguage) {
+      const { resolveCurrentLocaleUrl, redirectPathsFromMeta, normalizeRedirectPath } = await import("../locale-url-slug");
+      const liveParsed = (safeLoadYaml(liveContent) as Record<string, unknown>) || {};
+      const oldUrl = resolveCurrentLocaleUrl({
+        contentType,
+        entryIdentity: slug,
+        locale,
+        parsed: liveParsed,
+        commonData: commonForGate,
+        ci,
+      });
+      const draftRedirects = redirectPathsFromMeta(parsedVariant);
+      const liveRedirects = redirectPathsFromMeta(liveParsed);
+      const known = new Set([...draftRedirects, ...liveRedirects]);
+      if (!known.has(normalizeRedirectPath(oldUrl))) {
+        return {
+          ok: false,
+          code: "create_redirect_required",
+          error:
+            `Cannot promote: changing the live address from "${liveOwnSlug}" to "${chosenSlug}" requires ` +
+            `the old URL (${oldUrl}) in meta.redirects on the draft (or live file) in the same change.`,
+          details: { old_url: oldUrl, old_slug: liveOwnSlug, new_slug: chosenSlug },
+        };
       }
     }
 

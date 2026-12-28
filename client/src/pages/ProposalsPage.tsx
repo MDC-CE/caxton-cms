@@ -6,6 +6,7 @@ import {
   IconAlertTriangle,
   IconArrowsSort,
   IconBan,
+  IconBell,
   IconBug,
   IconCheck,
   IconChevronDown,
@@ -132,8 +133,19 @@ import {
 } from "@/components/agents/ProposalExplainBadges";
 import { EventWebhooksKpiButton } from "@/components/pipeline/EventWebhooksDialog";
 import { LocaleFlag } from "@/components/DebugBubble/components/LocaleFlag";
-import { AskActivityGateCopy } from "@/components/DebugBubble/SolveWithAiAgentDropdown";
+import {
+  AskActivityGateCopy,
+  SolveWithAiAgentDropdown,
+  type SolveWithAiAgentSelectPayload,
+} from "@/components/DebugBubble/SolveWithAiAgentDropdown";
+import {
+  buildProposalBlockerExplainPrompt,
+  type SolveWithAiAgentId,
+} from "@/components/DebugBubble/solveWithAiPrompt";
+import { McpRequiredForAiModal } from "@/components/mcp/McpRequiredForAiModal";
+import type { McpSetupTabId } from "@/components/mcp/mcpUrlHelpers";
 import { ValidationIssueDetailModal } from "@/components/diagnostics/ValidationIssueDetailModal";
+import { Bot } from "lucide-react";
 import { buildEntryKey } from "@/lib/entryKeyToPageUrl";
 import { ENTRY_ACTIVITY_WINDOW_DAYS } from "@shared/event-log-filters";
 import { TEXT_LIMITS_EXCEEDED_CODE, type TextLimitViolation } from "@shared/component-text-limits";
@@ -148,7 +160,7 @@ import { apiFetch, apiRequestWithAuth } from "@/lib/queryClient";
 import { Checkbox } from "@/components/ui/checkbox";
 import { assessSlugLocaleMatch, slugLocaleMismatchHint } from "@shared/slug-locale-heuristic";
 import { getSessionHeaders } from "@/lib/sessionHeaders";
-import { outcomesBackHref } from "@/lib/agents-tab";
+import { AGENTS_WEBHOOKS_HREF, outcomesBackHref } from "@/lib/agents-tab";
 import { useToast } from "@/hooks/use-toast";
 import { ToastAction } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
@@ -328,6 +340,7 @@ type Proposal = {
   close_note?: string | null;
   closed_by?: string | null;
   closed_at?: number | null;
+  review_requested_at?: number | null;
   reviewer_action_at?: number | null;
   reviewer_action_by?: string | null;
   reviewer_action_by_actor?: Record<string, unknown>;
@@ -834,6 +847,13 @@ export function ProposalListPanel() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [pullProductionOpen, setPullProductionOpen] = useState(false);
   const [pullingProduction, setPullingProduction] = useState(false);
+  const [restoreHistoryOpen, setRestoreHistoryOpen] = useState(false);
+  const [restoreMonths, setRestoreMonths] = useState<string[]>([]);
+  const [restoreMonth, setRestoreMonth] = useState("");
+  const [restoringHistory, setRestoringHistory] = useState(false);
+  const { data: siteInfo } = useQuery<{ contentFolder?: string }>({
+    queryKey: ["/api/site/info"],
+  });
   const perspective = useMemo(() => parseProposalListPerspective(searchString), [searchString]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
@@ -1017,6 +1037,80 @@ export function ProposalListPanel() {
       });
     } finally {
       setBulkDeleting(false);
+    }
+  };
+
+  const openRestoreHistory = async () => {
+    const site = siteInfo?.contentFolder;
+    if (!site) {
+      toast({
+        title: "Site unknown",
+        description: "Could not resolve this site folder for cloud history.",
+        variant: "destructive",
+      });
+      return;
+    }
+    try {
+      const res = await fetch(
+        `/api/admin/durability/proposal-archives?site=${encodeURIComponent(site)}`,
+        { headers: getSessionHeaders() },
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast({
+          title: "Could not list archives",
+          description:
+            typeof body.error === "string"
+              ? body.error
+              : "Turn on Backup open work to cloud in Cloud Sync first.",
+          variant: "destructive",
+        });
+        return;
+      }
+      const months = Array.isArray(body.months) ? (body.months as string[]) : [];
+      setRestoreMonths(months);
+      setRestoreMonth(months[months.length - 1] ?? "");
+      setRestoreHistoryOpen(true);
+    } catch (err) {
+      toast({
+        title: "Could not list archives",
+        description: err instanceof Error ? err.message : "Request failed",
+        variant: "destructive",
+      });
+    }
+  };
+
+  const confirmRestoreHistory = async () => {
+    const site = siteInfo?.contentFolder;
+    if (!site || !restoreMonth) return;
+    setRestoringHistory(true);
+    try {
+      const res = await fetch("/api/admin/durability/restore-proposal-history", {
+        method: "POST",
+        headers: { ...getSessionHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify({
+          site,
+          year_month: restoreMonth,
+          confirm_restore_proposal_history: true,
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast({
+          title: "Restore failed",
+          description: typeof body.error === "string" ? body.error : "Could not load that month",
+          variant: "destructive",
+        });
+        return;
+      }
+      setRestoreHistoryOpen(false);
+      await queryClient.invalidateQueries({ queryKey: ["/api/admin/proposals"] });
+      toast({
+        title: "Older history loaded",
+        description: `Imported ${body.imported ?? 0} closed proposal(s) for ${restoreMonth} (skipped ${body.skipped ?? 0}). Browse-only — live pages unchanged.`,
+      });
+    } finally {
+      setRestoringHistory(false);
     }
   };
 
@@ -1254,6 +1348,14 @@ export function ProposalListPanel() {
             {pullingProduction ? "Downloading…" : "Download from production"}
           </Button>
         ) : null}
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => void openRestoreHistory()}
+          data-testid="button-restore-proposal-history"
+        >
+          Load older history
+        </Button>
       </div>
       )}
       <ProposalBulkDeleteDialog
@@ -1299,6 +1401,43 @@ export function ProposalListPanel() {
             >
               <IconCloudDownload className="h-4 w-4 mr-2" />
               Download from production
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog open={restoreHistoryOpen} onOpenChange={setRestoreHistoryOpen}>
+        <AlertDialogContent data-testid="dialog-restore-proposal-history">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Load older closed proposals?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Pick a month from cloud archives (Backup open work to cloud). Rows are browse-only history —
+              they do not change live pages. Existing local proposals are skipped.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {restoreMonths.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No monthly archives found in the cloud yet.</p>
+          ) : (
+            <select
+              className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+              value={restoreMonth}
+              onChange={(e) => setRestoreMonth(e.target.value)}
+              data-testid="select-restore-proposal-month"
+            >
+              {restoreMonths.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <Button
+              disabled={restoringHistory || !restoreMonth}
+              onClick={() => void confirmRestoreHistory()}
+              data-testid="button-confirm-restore-proposal-history"
+            >
+              {restoringHistory ? "Loading…" : "Load month"}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -1441,12 +1580,22 @@ function PortalInto({ target, children }: { target: HTMLElement | null; children
   return target ? createPortal(children, target) : <>{children}</>;
 }
 
+type ProposalIdAmbiguousMatch = {
+  id: string;
+  title: string;
+  status: string;
+  kind: string;
+};
+
 type ProposalDetailPayload = {
   proposal: Proposal;
   review_context?: ReviewContextPayload | null;
   content_type_strategies?: IdeaContentTypeStrategyPayload[];
   deleted_refs?: string[];
   referenced_proposals?: Record<string, ImplementsIdeaSummary>;
+  /** Present when the URL used a unique short prefix instead of the full UUID. */
+  canonical_id?: string;
+  resolved_from?: string;
   idea_retire?: {
     retired: boolean;
     can_retire: boolean;
@@ -1524,9 +1673,26 @@ export function ProposalDetailPanel({
   const [escalateOpen, setEscalateOpen] = useState(false);
   const [escalateNote, setEscalateNote] = useState("");
   const [deescalateOpen, setDeescalateOpen] = useState(false);
+  const [askReviewOpen, setAskReviewOpen] = useState(false);
+  const [askReviewBlockerId, setAskReviewBlockerId] = useState<number | null>(null);
   const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
+  const [mcpOpen, setMcpOpen] = useState(false);
+  const [mcpTab, setMcpTab] = useState<McpSetupTabId>("cursor");
+  const [mcpAgentId, setMcpAgentId] = useState<SolveWithAiAgentId>("copy-prompt");
+  const [mcpAgentLabel, setMcpAgentLabel] = useState("AI Agent");
+  const [mcpPrompt, setMcpPrompt] = useState("");
+  const [mcpPrefill, setMcpPrefill] = useState<string | undefined>();
   const addBlockerFormRef = useRef<HTMLDivElement>(null);
   const addBlockerInputRef = useRef<HTMLTextAreaElement>(null);
+
+  function openAskAgent(payload: SolveWithAiAgentSelectPayload) {
+    setMcpAgentId(payload.agentId);
+    setMcpTab(payload.setupTab);
+    setMcpAgentLabel(payload.label);
+    setMcpPrompt(payload.prompt);
+    setMcpPrefill(payload.prefillUrlPrefix);
+    setMcpOpen(true);
+  }
   const rejectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rejectToastDismissRef = useRef<(() => void) | null>(null);
 
@@ -1542,7 +1708,9 @@ export function ProposalDetailPanel({
     refetchInterval: isDrawer ? 60_000 : false,
     refetchOnWindowFocus: isDrawer ? "always" : undefined,
     queryFn: async () => {
-      const res = await apiFetch(`/api/admin/proposals/${id}`, { headers: headers() });
+      const res = await apiFetch(`/api/admin/proposals/${encodeURIComponent(id)}`, {
+        headers: headers(),
+      });
       if (res.status === 410) {
         const body = (await res.json().catch(() => ({}))) as {
           deleted_by?: string;
@@ -1551,6 +1719,17 @@ export function ProposalDetailPanel({
         throw Object.assign(new Error("Proposal was deleted"), {
           deleted: { by: body.deleted_by ?? "staff", at: body.deleted_at ?? null },
         });
+      }
+      if (res.status === 409) {
+        const body = (await res.json().catch(() => ({}))) as {
+          code?: string;
+          matches?: ProposalIdAmbiguousMatch[];
+        };
+        if (body.code === "ambiguous_proposal_id" && Array.isArray(body.matches)) {
+          throw Object.assign(new Error("Multiple proposals match this short id"), {
+            ambiguous: body.matches,
+          });
+        }
       }
       if (!res.ok) throw new Error("Not found");
       return res.json() as Promise<ProposalDetailPayload>;
@@ -1567,6 +1746,22 @@ export function ProposalDetailPanel({
     }
   }, [isDrawer, liveData, snapshot]);
   const data = isDrawer ? (snapshot ?? liveData) : liveData;
+  /** Writes always use the full UUID, never a short URL prefix. */
+  const canonicalId = data?.proposal.id ?? id;
+  useEffect(() => {
+    if (!liveData?.proposal?.id || liveData.proposal.id === id) return;
+    const qs = searchString.startsWith("?")
+      ? searchString.slice(1)
+      : searchString;
+    const target = qs
+      ? `${AGENTS_PROPOSALS_BASE}/${liveData.proposal.id}?${qs}`
+      : `${AGENTS_PROPOSALS_BASE}/${liveData.proposal.id}`;
+    if (isDrawer && onProposalChange) {
+      onProposalChange(liveData.proposal.id);
+      return;
+    }
+    if (!isDrawer) setDetailLocation(target, { replace: true });
+  }, [liveData, id, isDrawer, onProposalChange, searchString, setDetailLocation]);
   const drawerStale = Boolean(
     isDrawer &&
       snapshot &&
@@ -1580,14 +1775,17 @@ export function ProposalDetailPanel({
   };
   const deletedInfo = (detailError as { deleted?: { by: string; at: string | null } } | null)
     ?.deleted;
+  const ambiguousMatches = (
+    detailError as { ambiguous?: ProposalIdAmbiguousMatch[] } | null
+  )?.ambiguous;
   const deletedRefs = new Set(data?.deleted_refs ?? []);
   const referencedProposals = data?.referenced_proposals ?? {};
   const [entriesExpandedFor, setEntriesExpandedFor] = useState<string | null>(null);
-  const showAllEntries = entriesExpandedFor === id;
+  const showAllEntries = entriesExpandedFor === canonicalId;
 
   const mut = useMutation({
     mutationFn: async (payload: { action: string; body?: Record<string, unknown> }) => {
-      const res = await apiFetch(`/api/admin/proposals/${id}/${payload.action}`, {
+      const res = await apiFetch(`/api/admin/proposals/${canonicalId}/${payload.action}`, {
         method: "POST",
         headers: headers(),
         body: JSON.stringify(payload.body ?? {}),
@@ -1596,12 +1794,25 @@ export function ProposalDetailPanel({
       if (!res.ok) throw Object.assign(new Error(json.error || "Action failed"), { data: json });
       return json;
     },
-    onSuccess: (json) => {
+    onSuccess: (json, vars) => {
       adoptNextRef.current = true;
       qc.invalidateQueries({ queryKey: ["/api/admin/proposals"] });
       qc.invalidateQueries({ queryKey: ["/api/admin/entry-activity-count"] });
       qc.invalidateQueries({ queryKey: ["/api/versioning"] });
-      toast({ title: "Updated" });
+      if (vars.action === "request_review") {
+        setAskReviewOpen(false);
+        setAskReviewBlockerId(null);
+        if (json.reason === "in_review") {
+          toast({
+            title: "In review",
+            description: "Someone already claimed this proposal.",
+          });
+        } else {
+          toast({ title: "Review request sent" });
+        }
+      } else {
+        toast({ title: "Updated" });
+      }
       if (json.warnings?.length) {
         toast({
           title: plainWarningTitle(json.warnings as ProposalWarning[]),
@@ -1615,7 +1826,15 @@ export function ProposalDetailPanel({
       },
     ) => {
       const code = e.data?.code;
+      if (code === "no_webhook_subscription") {
+        setAskReviewOpen(true);
+        void qc.invalidateQueries({ queryKey: ["/api/admin/event-webhooks"] });
+        return;
+      }
       const plainByCode: Record<string, string> = {
+        cooldown: "You already asked for a review recently. Wait a few minutes before asking again.",
+        not_ready: e.message,
+        ui_only: "Ask for Review is only available in the staff UI.",
         entry_not_found:
           "That page (or draft) does not exist yet — create the page/draft first, or file an idea instead of edits.",
         sections_required:
@@ -1822,7 +2041,61 @@ export function ProposalDetailPanel({
   const isTerminal =
     p != null &&
     (p.status === "finished" || p.status === "rejected" || p.status === "withdrawn");
+  const me = (getDebugUserName() || "").trim().toLowerCase();
+  const foreignClaimActive = Boolean(
+    claimActive && claimActive.by.trim().toLowerCase() !== me,
+  );
   const blockersOpen = (p?.open_blocker_count ?? 0) > 0;
+  const askReviewReady =
+    p?.attention === "no_feedback" ||
+    p?.attention === "awaiting_rereview" ||
+    p?.attention === "predecessor_applied" ||
+    p?.attention === "blocked" ||
+    // Detail payload may omit attention; open blockers still mean staff can nudge.
+    (p?.attention == null && blockersOpen);
+  const askReviewCooldownMs =
+    p?.review_requested_at != null && Number.isFinite(p.review_requested_at)
+      ? Math.max(0, 5 * 60 * 1000 - (Date.now() - p.review_requested_at))
+      : 0;
+  const canAskReviewer =
+    Boolean(p) &&
+    !isTerminal &&
+    !p!.escalated &&
+    askReviewReady &&
+    (p!.proposer_username.trim().toLowerCase() === me ||
+      hasCapability("proposals_create") ||
+      hasCapability("proposals_review"));
+  /** Top bar: only when nothing is blocking — otherwise the control lives on each open blocker. */
+  const showAskReviewerTop = canAskReviewer && !foreignClaimActive && !blockersOpen;
+  const showAskReviewerOnBlocker = canAskReviewer && !foreignClaimActive && blockersOpen;
+  const showInReviewChip = Boolean(p && !isTerminal && foreignClaimActive && askReviewReady);
+
+  const openAskForReview = (blockerId: number | null = null) => {
+    setAskReviewBlockerId(blockerId);
+    setAskReviewOpen(true);
+  };
+
+  const askReviewWebhooksQuery = useQuery({
+    queryKey: ["/api/admin/event-webhooks"],
+    queryFn: async () => {
+      const res = await apiFetch("/api/admin/event-webhooks", { headers: headers() });
+      if (!res.ok) throw new Error("Could not load subscriptions");
+      return res.json() as Promise<{
+        config?: { subscriptions?: Record<string, Array<{ enabled?: boolean; url?: string }>> };
+      }>;
+    },
+    enabled: askReviewOpen,
+    staleTime: 15_000,
+  });
+  const hasReviewRequestHook = useMemo(() => {
+    const hooks =
+      askReviewWebhooksQuery.data?.config?.subscriptions?.proposal_review_requested ?? [];
+    return hooks.some((h) => Boolean(h.enabled && h.url?.trim()));
+  }, [askReviewWebhooksQuery.data]);
+  const askReviewFocusBlocker =
+    askReviewBlockerId != null
+      ? (p?.blockers ?? []).find((b) => b.id === askReviewBlockerId && b.status === "open")
+      : null;
   const overridingBlockers = blockersOpen && canOverrideBlockers;
   const approveBlocked = blockersOpen && !canOverrideBlockers;
   const openBlockers = (p?.blockers ?? []).filter((b) => b.status === "open");
@@ -1993,6 +2266,56 @@ export function ProposalDetailPanel({
               Deleted by {deletedInfo.by}
               {deletedInfo.at ? ` on ${new Date(deletedInfo.at).toLocaleString()}` : ""}. It can&apos;t
               be opened anymore.
+            </p>
+          </div>
+        </div>
+      ) : null}
+      {ambiguousMatches?.length ? (
+        <div
+          className="space-y-4 rounded-card border border-card-border px-5 py-6"
+          data-testid="proposal-ambiguous-id-state"
+        >
+          <div className="space-y-1">
+            <p className="text-sm font-medium">Several proposals match “{id}”</p>
+            <p className="text-xs text-muted-foreground">
+              Short links only open when the prefix is unique. Pick the proposal you meant.
+            </p>
+          </div>
+          <ul className="space-y-2">
+            {ambiguousMatches.map((m) => {
+              const qs = searchString.startsWith("?")
+                ? searchString.slice(1)
+                : searchString;
+              const href = qs
+                ? `${AGENTS_PROPOSALS_BASE}/${m.id}?${qs}`
+                : `${AGENTS_PROPOSALS_BASE}/${m.id}`;
+              return (
+                <li key={m.id}>
+                  <Link
+                    href={href}
+                    className="block rounded-md border border-card-border px-3 py-2 text-sm hover:bg-muted/50"
+                    data-testid={`link-ambiguous-proposal-${m.id}`}
+                  >
+                    <span className="font-medium text-foreground">{m.title || m.id.slice(0, 8)}</span>
+                    <span className="mt-0.5 block text-xs text-muted-foreground">
+                      {m.kind} · {m.status} · {m.id}
+                    </span>
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ) : null}
+      {!isLoading && !data && !deletedInfo && !ambiguousMatches?.length && detailError ? (
+        <div
+          className="flex flex-col items-center gap-3 rounded-card border border-dashed border-card-border px-6 py-12 text-center"
+          data-testid="proposal-not-found-state"
+        >
+          <div className="space-y-1">
+            <p className="text-sm font-medium">Proposal not found</p>
+            <p className="text-xs text-muted-foreground">
+              No proposal matches this id. Check the link or go back to the list.
             </p>
           </div>
         </div>
@@ -2425,6 +2748,35 @@ export function ProposalDetailPanel({
                     Claim
                   </Button>
                 )}
+                {!isDrawer && showInReviewChip && !blockersOpen && claimActive ? (
+                  <Button
+                    variant="outline"
+                    disabled
+                    title="Someone already claimed this proposal"
+                    data-testid="button-in-review-proposal"
+                  >
+                    <IconLock className="h-4 w-4" aria-hidden />
+                    In review · {formatIssueActorLine(claimActive.by, asIssueActor(claimActive.actor))}
+                  </Button>
+                ) : null}
+                {!isDrawer && showAskReviewerTop ? (
+                  <Button
+                    variant="outline"
+                    onClick={() => openAskForReview(null)}
+                    disabled={mut.isPending || rejectPending || askReviewCooldownMs > 0}
+                    title={
+                      askReviewCooldownMs > 0
+                        ? "You already asked recently"
+                        : "Ask the reviewer to look at this proposal. Does not publish."
+                    }
+                    data-testid="button-ask-reviewer"
+                  >
+                    <IconBell className="h-4 w-4" aria-hidden />
+                    {askReviewCooldownMs > 0 && p?.review_requested_at != null
+                      ? `Requested · ${formatProposalRelativeUpdatedAt(p.review_requested_at)}`
+                      : "Ask for Review"}
+                  </Button>
+                ) : null}
                 {showPrimaryEdits || showPrimaryIdeas ? (
                   <Button
                     variant="outline"
@@ -3127,7 +3479,72 @@ export function ProposalDetailPanel({
                         className="rounded-md bg-muted/60 px-3 py-2 text-xs text-muted-foreground"
                       />
                     ) : null}
-                    {b.status === "open" && canResolveUi && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <SolveWithAiAgentDropdown
+                        label="Ask agent"
+                        icon={Bot}
+                        prompt={buildProposalBlockerExplainPrompt({
+                          proposalId: p.id,
+                          title: p.title,
+                          kind: p.kind,
+                          status: p.status,
+                          blockerId: b.id,
+                          blockerStatus: b.status,
+                          staffSummary: b.staff_summary,
+                          body: b.body,
+                          authorLine: formatIssueActorLine(b.author, asIssueActor(b.author_actor)),
+                        })}
+                        buttonVariant="outline"
+                        size="sm"
+                        testId={`ask-blocker-${b.id}`}
+                        onAgentSelect={openAskAgent}
+                      />
+                      {b.status === "open" && showAskReviewerOnBlocker ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => openAskForReview(b.id)}
+                          disabled={mut.isPending || rejectPending || askReviewCooldownMs > 0}
+                          title={
+                            askReviewCooldownMs > 0
+                              ? "You already asked recently"
+                              : "Ask the reviewer to re-check this feedback. Does not publish."
+                          }
+                          data-testid={`button-ask-reviewer-blocker-${b.id}`}
+                        >
+                          <IconBell className="h-3.5 w-3.5" aria-hidden />
+                          {askReviewCooldownMs > 0 && p.review_requested_at != null
+                            ? `Requested · ${formatProposalRelativeUpdatedAt(p.review_requested_at)}`
+                            : "Ask for Review"}
+                        </Button>
+                      ) : null}
+                      {b.status === "open" && showInReviewChip && claimActive ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled
+                          title="Someone already claimed this proposal"
+                          data-testid={`button-in-review-blocker-${b.id}`}
+                        >
+                          <IconLock className="h-3.5 w-3.5" aria-hidden />
+                          In review ·{" "}
+                          {formatIssueActorLine(claimActive.by, asIssueActor(claimActive.actor))}
+                        </Button>
+                      ) : null}
+                      {b.status === "resolved" ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={mut.isPending}
+                          onClick={() =>
+                            mut.mutate({ action: "reopen_blocker", body: { blocker_id: b.id } })
+                          }
+                        >
+                          Reopen
+                        </Button>
+                      ) : null}
+                    </div>
+                    {b.status === "open" && canResolveUi ? (
                       <div className="space-y-2 pt-1">
                         <Textarea
                           placeholder="What changed (min 20 chars)"
@@ -3151,19 +3568,7 @@ export function ProposalDetailPanel({
                           Resolve (claimant)
                         </Button>
                       </div>
-                    )}
-                    {b.status === "resolved" && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={mut.isPending}
-                        onClick={() =>
-                          mut.mutate({ action: "reopen_blocker", body: { blocker_id: b.id } })
-                        }
-                      >
-                        Reopen
-                      </Button>
-                    )}
+                    ) : null}
                   </div>
                 ))}
                 {!isTerminal ? (
@@ -3869,6 +4274,103 @@ export function ProposalDetailPanel({
             </AlertDialogContent>
           </AlertDialog>
 
+          <AlertDialog
+            open={askReviewOpen}
+            onOpenChange={(open) => {
+              setAskReviewOpen(open);
+              if (!open) setAskReviewBlockerId(null);
+            }}
+          >
+            <AlertDialogContent data-testid="dialog-ask-for-review">
+              {askReviewWebhooksQuery.isLoading || askReviewWebhooksQuery.isFetching ? (
+                <>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Ask for Review</AlertDialogTitle>
+                    <AlertDialogDescription>Checking reviewer subscriptions…</AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel data-testid="button-cancel-ask-for-review">
+                      Cancel
+                    </AlertDialogCancel>
+                  </AlertDialogFooter>
+                </>
+              ) : askReviewWebhooksQuery.isError || !hasReviewRequestHook ? (
+                <>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Cannot ask for review yet</AlertDialogTitle>
+                    <AlertDialogDescription asChild>
+                      <div className="space-y-2 text-sm text-muted-foreground">
+                        <p>
+                          Nothing is listening for reviewer wake-ups on this site. Ask for Review
+                          needs an enabled subscription for{" "}
+                          <code className="font-mono text-xs">proposal_review_requested</code>.
+                        </p>
+                        <p>Configure that hook, then come back and ask again. Nothing was sent.</p>
+                      </div>
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel data-testid="button-dismiss-ask-for-review-no-webhook">
+                      Not now
+                    </AlertDialogCancel>
+                    <Button
+                      type="button"
+                      onClick={() => {
+                        setAskReviewOpen(false);
+                        setAskReviewBlockerId(null);
+                        setDetailLocation(AGENTS_WEBHOOKS_HREF);
+                      }}
+                      data-testid="button-configure-ask-reviewer-webhooks"
+                    >
+                      Configure subscriptions
+                    </Button>
+                  </AlertDialogFooter>
+                </>
+              ) : (
+                <>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Ask for Review?</AlertDialogTitle>
+                    <AlertDialogDescription asChild>
+                      <div className="space-y-2 text-sm text-muted-foreground">
+                        <p>
+                          Confirming wakes the subscribed reviewer bot for this proposal
+                          {askReviewFocusBlocker
+                            ? " and points them at this open feedback to re-check."
+                            : "."}
+                        </p>
+                        <p>
+                          It does not publish, approve, or clear blockers by itself. You can ask
+                          again after about five minutes.
+                        </p>
+                      </div>
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel data-testid="button-cancel-ask-for-review">
+                      Cancel
+                    </AlertDialogCancel>
+                    <Button
+                      type="button"
+                      disabled={mut.isPending}
+                      onClick={() =>
+                        mut.mutate({
+                          action: "request_review",
+                          body:
+                            askReviewBlockerId != null
+                              ? { blocker_id: askReviewBlockerId }
+                              : {},
+                        })
+                      }
+                      data-testid="button-confirm-ask-for-review"
+                    >
+                      Confirm Ask for Review
+                    </Button>
+                  </AlertDialogFooter>
+                </>
+              )}
+            </AlertDialogContent>
+          </AlertDialog>
+
           <Dialog
             open={closeOpen}
             onOpenChange={(open) => {
@@ -4176,6 +4678,16 @@ export function ProposalDetailPanel({
           </Dialog>
         </>
       )}
+
+      <McpRequiredForAiModal
+        open={mcpOpen}
+        onOpenChange={setMcpOpen}
+        defaultTab={mcpTab}
+        agentId={mcpAgentId}
+        agentLabel={mcpAgentLabel}
+        prompt={mcpPrompt}
+        prefillUrlPrefix={mcpPrefill}
+      />
     </div>
   );
 }

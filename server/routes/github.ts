@@ -1,6 +1,7 @@
 import type { Express, Request, Response } from "express";
 import { createServer, type Server } from "http";
 import { getSiteContextMap, getDefaultSite } from "../site-manager";
+import { normalizeRepoUrl, getWebhookOwnerContentRoot } from "../site-config";
 import { storage } from "../storage";
 import { geoGet, geoSet } from "../geo-cache";
 import { getQueueStats, enqueueOptimization, getPendingOptimizations, getFailedEntries, retryFailedImages, resetOptimizeSession, getOptimizeSession, enqueueExternalImage } from "../image-registry";
@@ -175,9 +176,9 @@ import {
 
   BREATHECODE_HOST,
   extractToken,
+  isMcpLoopbackRequest,
   requireCapability,
   requireStaffSession,
-  isMcpLoopbackRequest,
   safeYamlLoad,
   safeYamlDump,
   resolveVariantAssignment,
@@ -250,10 +251,6 @@ type WebhookDeliveryMeta = {
 };
 
 const PATHS_SAMPLE_LIMIT = 5;
-
-function normalizeRepoUrl(url: string | undefined | null): string {
-  return (url || "").replace(/\.git$/, "").toLowerCase();
-}
 
 function extractIncomingRepoUrl(body: unknown): string {
   const b = body as { repository?: { html_url?: string; clone_url?: string } } | null;
@@ -681,18 +678,16 @@ export function registerGithubRoutes(app: Express): void {
         ? rawBody.toString("utf-8")
         : JSON.stringify(req.body);
 
-      // Resolve the correct per-site webhook secret by matching the push repo URL
-      // against registered site configs.  Falls back to the default (no contentRoot)
-      // state for single-site deployments.
+      // One secret per repo: a repo has a single webhook owned by a single site
+      // (getWebhookOwnerContentRoot). Resolve that owner from the push repo URL
+      // and read its stored secret — a single, honest lookup, not a guess across
+      // every sharing site's secret. Falls back to the default (no contentRoot)
+      // state for single-site deployments and unknown repos.
       let webhookInfo = (() => {
-        if (incomingRepo) {
-          for (const ctx of Array.from(getSiteContextMap().values())) {
-            const siteRepo = normalizeRepoUrl(ctx.config.githubRepoUrl);
-            if (siteRepo && siteRepo === incomingRepo) {
-              const perSiteInfo = getWebhookInfo(ctx.contentRootName);
-              if (perSiteInfo) return perSiteInfo;
-            }
-          }
+        const owner = getWebhookOwnerContentRoot(incomingRepo);
+        if (owner) {
+          const ownerInfo = getWebhookInfo(owner);
+          if (ownerInfo) return ownerInfo;
         }
         return getWebhookInfo();
       })();
@@ -1018,8 +1013,18 @@ export function registerGithubRoutes(app: Express): void {
         return;
       }
       const site = res.locals.site as { contentRootName?: string; config?: { githubRepoUrl?: string } } | undefined;
-      const { listFileCommits } = await import("../github");
-      const result = await listFileCommits(filePath, {
+      const contentRoot = site?.contentRootName;
+      if (!contentRoot) {
+        res.status(400).json({ error: "contentRoot is required" });
+        return;
+      }
+      const { assertSafeContentRelativePath, listFileCommits } = await import("../github");
+      const safe = assertSafeContentRelativePath(filePath, contentRoot);
+      if (!safe.ok) {
+        res.status(400).json({ error: safe.error });
+        return;
+      }
+      const result = await listFileCommits(safe.normalized, {
         repoUrl: site?.config?.githubRepoUrl,
         limit,
       });
@@ -1065,9 +1070,20 @@ export function registerGithubRoutes(app: Express): void {
       }
 
       const site = res.locals.site as { contentRootName?: string; config?: { githubRepoUrl?: string } } | undefined;
+      const contentRoot = site?.contentRootName;
+      if (!contentRoot) {
+        res.status(400).json({ error: "contentRoot is required" });
+        return;
+      }
+      const { assertSafeContentRelativePath } = await import("../github");
+      const safe = assertSafeContentRelativePath(filePath, contentRoot);
+      if (!safe.ok) {
+        res.status(400).json({ error: safe.error });
+        return;
+      }
       const { listSectionHistory } = await import("../github-graphql");
       const result = await listSectionHistory({
-        filePath,
+        filePath: safe.normalized,
         sectionId,
         sectionIndex,
         repoUrl: site?.config?.githubRepoUrl,
@@ -1097,13 +1113,12 @@ export function registerGithubRoutes(app: Express): void {
       }
 
       let entries = result.entries;
-      const contentRoot = site?.contentRootName;
-      if (contentRoot && entries.length > 0) {
+      if (entries.length > 0) {
         try {
           const { findLatestWriteEventsByCommitShas } = await import("../events/event-store");
           const bySha = findLatestWriteEventsByCommitShas({
             site: contentRoot,
-            path: filePath,
+            path: safe.normalized,
             commitShas: entries.map((e) => e.sha),
           });
           entries = entries.map((e) => {
@@ -1148,8 +1163,18 @@ export function registerGithubRoutes(app: Express): void {
         return;
       }
       const site = res.locals.site as { contentRootName?: string; config?: { githubRepoUrl?: string } } | undefined;
-      const { getRemoteFileContent } = await import("../github");
-      const result = await getRemoteFileContent(filePath, {
+      const contentRoot = site?.contentRootName;
+      if (!contentRoot) {
+        res.status(400).json({ error: "contentRoot is required" });
+        return;
+      }
+      const { assertSafeContentRelativePath, getRemoteFileContent } = await import("../github");
+      const safe = assertSafeContentRelativePath(filePath, contentRoot);
+      if (!safe.ok) {
+        res.status(400).json({ error: safe.error });
+        return;
+      }
+      const result = await getRemoteFileContent(safe.normalized, {
         repoUrl: site?.config?.githubRepoUrl,
         ref: sha,
       });
@@ -1751,12 +1776,15 @@ export function registerGithubRoutes(app: Express): void {
   // Get status for a single file (local vs remote)
   app.get("/api/github/file-status", async (req, res) => {
     try {
-      const auth = await requireStaffSession(req, res);
-      if (!auth.authorized) return;
-
+      if (!isMcpLoopbackRequest(req)) {
+        const staff = await requireStaffSession(req, res);
+        if (!staff.authorized) return;
+      }
       const filePath = req.query.file as string;
-      if (!filePath) {
-        res.status(400).json({ error: "Missing file parameter" });
+      const site = res.locals.site as { contentRootName?: string } | undefined;
+      const contentRoot = site?.contentRootName;
+      if (!contentRoot) {
+        res.status(400).json({ error: "contentRoot is required" });
         return;
       }
 
@@ -1766,13 +1794,23 @@ export function registerGithubRoutes(app: Express): void {
         return;
       }
 
-      const { getRemoteFileStatus } = await import("../github");
-      const status = await getRemoteFileStatus(filePath);
+      const { assertSafeContentRelativePath, getRemoteFileStatus } = await import("../github");
+      const safe = assertSafeContentRelativePath(filePath, contentRoot);
+      if (!safe.ok) {
+        res.status(400).json({ error: safe.error });
+        return;
+      }
+
+      const status = await getRemoteFileStatus(safe.normalized, { contentRoot });
       res.json(status);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (message === "Invalid file path") {
-        res.status(400).json({ error: "Invalid file path" });
+      const message = error instanceof Error ? error.message : "Failed to get file status";
+      if (
+        message.includes("Invalid file path") ||
+        message.includes("content folder") ||
+        message.includes("contentRoot")
+      ) {
+        res.status(400).json({ error: message });
         return;
       }
       log.error({ err: error }, "Error getting file status:");
@@ -1792,12 +1830,27 @@ export function registerGithubRoutes(app: Express): void {
       const staff = await requireStaffSession(req, res);
       if (!staff.authorized) return;
 
+      const site = res.locals.site as {
+        contentRootName?: string;
+        config?: { githubRepoUrl?: string };
+      } | undefined;
+      const pathRoot = site?.contentRootName;
+      if (!pathRoot) {
+        res.status(400).json({ error: "contentRoot is required" });
+        return;
+      }
+      const { assertSafeContentRelativePath, commitSingleFile } = await import("../github");
+      const safePath = assertSafeContentRelativePath(filePath, pathRoot);
+      if (!safePath.ok) {
+        res.status(400).json({ error: safePath.error });
+        return;
+      }
+
       if (confirm_proposal_drafts !== true) {
         const { proposalDraftsNeedingConfirm, CONFIRM_PROPOSAL_DRAFTS_MESSAGE } = await import(
           "../proposal-draft-push-guard"
         );
-        const contentRoot = (res.locals.site as { contentRootName?: string } | undefined)?.contentRootName;
-        const drafts = proposalDraftsNeedingConfirm([String(filePath)], contentRoot);
+        const drafts = proposalDraftsNeedingConfirm([safePath.normalized], pathRoot);
         if (drafts.length) {
           res.status(409).json({
             success: false,
@@ -1839,17 +1892,12 @@ export function registerGithubRoutes(app: Express): void {
         throw err;
       }
 
-      const site = res.locals.site as {
-        contentRootName?: string;
-        config?: { githubRepoUrl?: string };
-      } | undefined;
-      const { commitSingleFile } = await import("../github");
       const result = await commitSingleFile({
-        filePath,
+        filePath: safePath.normalized,
         message,
         author: actingUsername || undefined,
         repoUrl: site?.config?.githubRepoUrl,
-        contentRoot: site?.contentRootName,
+        contentRoot: pathRoot,
         token: resolved.token,
         commitAuthor:
           resolved.githubName || resolved.githubLogin
@@ -1878,6 +1926,10 @@ export function registerGithubRoutes(app: Express): void {
   // Pull a single file from remote
   app.post("/api/github/pull-file", async (req, res) => {
     try {
+      if (!isMcpLoopbackRequest(req)) {
+        const staff = await requireStaffSession(req, res);
+        if (!staff.authorized) return;
+      }
       const { filePath } = req.body;
       if (!filePath) {
         res.status(400).json({ error: "Missing filePath" });
@@ -1887,16 +1939,29 @@ export function registerGithubRoutes(app: Express): void {
         contentRootName?: string;
         config?: { githubRepoUrl?: string };
       } | undefined;
-      const { pullSingleFile } = await import("../github");
-      const result = await pullSingleFile(filePath, {
+      const contentRoot = site?.contentRootName;
+      if (!contentRoot) {
+        res.status(400).json({ error: "contentRoot is required" });
+        return;
+      }
+      const { assertSafeContentRelativePath, pullSingleFile } = await import("../github");
+      const safe = assertSafeContentRelativePath(filePath, contentRoot);
+      if (!safe.ok) {
+        res.status(400).json({ error: safe.error });
+        return;
+      }
+      const result = await pullSingleFile(safe.normalized, {
         repoUrl: site?.config?.githubRepoUrl,
-        contentRoot: site?.contentRootName,
+        contentRoot,
       });
 
       if (result.success) {
         res.json({ success: true });
       } else {
-        res.status(400).json({ success: false, error: result.error });
+        const denied =
+          typeof result.error === "string" &&
+          result.error.includes("outside site content folders");
+        res.status(denied ? 403 : 400).json({ success: false, error: result.error });
       }
     } catch (error) {
       log.error({ err: error }, "Error pulling file:");

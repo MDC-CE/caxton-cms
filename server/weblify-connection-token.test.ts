@@ -38,29 +38,25 @@ import {
   WEBLIFY_OWNER_PACK_ROLES,
   ensureConnectionTokenOwner,
 } from "./weblify-connection-token";
+import { resetPathCaches, setProjectRootForTests } from "@shared/paths";
 
-/** Isolate from the developer's real `.local/connection-owner`. */
-function useIsolatedProjectRoot(): string {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wfy-owner-"));
-  process.env.WEBLIFY_PROJECT_ROOT = root;
-  return root;
-}
+let tmpRoot: string;
 
 describe("ensureConnectionTokenOwner", () => {
-  let isolatedRoot = "";
-
   beforeEach(() => {
     vi.resetAllMocks();
+    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "wfy-token-"));
+    setProjectRootForTests(tmpRoot);
     delete process.env.WEBLIFY_CONNECTION_OWNER;
-    isolatedRoot = useIsolatedProjectRoot();
     vi.mocked(userStore.getOrCreateStaffUserId).mockReturnValue("dev-alice");
     vi.mocked(userStore.renameUser).mockReturnValue({ ok: true });
   });
 
   afterEach(() => {
     delete process.env.WEBLIFY_CONNECTION_OWNER;
-    delete process.env.WEBLIFY_PROJECT_ROOT;
-    if (isolatedRoot) fs.rmSync(isolatedRoot, { recursive: true, force: true });
+    resetPathCaches();
+    setProjectRootForTests(null);
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
   });
 
   it("throws when owner file/env missing", () => {
@@ -99,13 +95,12 @@ describe("ensureConnectionTokenOwner", () => {
 
 describe("resolveOwnedStaffSession connection token", () => {
   const token = "wfy_test_connection_token_value_xx";
-  let isolatedRoot = "";
-
   beforeEach(() => {
     vi.resetAllMocks();
+    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "wfy-token-"));
+    setProjectRootForTests(tmpRoot);
     delete process.env.WEBLIFY_CONNECTION_TOKEN;
     delete process.env.WEBLIFY_CONNECTION_OWNER;
-    isolatedRoot = useIsolatedProjectRoot();
     vi.mocked(getStaffSession).mockResolvedValue(null);
     vi.mocked(userStore.getOrCreateStaffUserId).mockReturnValue("dev-alice");
     vi.mocked(userStore.getUserRoles).mockReturnValue([...WEBLIFY_OWNER_PACK_ROLES]);
@@ -116,8 +111,9 @@ describe("resolveOwnedStaffSession connection token", () => {
   afterEach(() => {
     delete process.env.WEBLIFY_CONNECTION_TOKEN;
     delete process.env.WEBLIFY_CONNECTION_OWNER;
-    delete process.env.WEBLIFY_PROJECT_ROOT;
-    if (isolatedRoot) fs.rmSync(isolatedRoot, { recursive: true, force: true });
+    resetPathCaches();
+    setProjectRootForTests(null);
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
   });
 
   it("accepts matching connection token when allowed and owner set", async () => {

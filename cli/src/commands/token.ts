@@ -14,6 +14,8 @@ export async function runTokenCommand(
       "caxton-cms token is for local development only. Never mint or use a connection token in production — it is a shared secret. See docs/local-connection-token.md",
     );
   }
+  // Seal blocks UI/network first-admin only. Local CLI mint/rotate stays available;
+  // it does not reopen bootstrap or clear `.local/bootstrap-sealed`.
   const owner = await resolveAndPersistConnectionOwner({
     projectRoot,
     userFlag: opts.userFlag,

@@ -37,6 +37,7 @@ Structured fields first; `message` prose last.
 |---|---|---|
 | `action_required` | A gate — someone must decide | §3 |
 | `success: false`, no `action_required` | Hard failure | Change the inputs (read `code`, `details`, `property_path`). Never resend the same call. |
+| `code: rate_limited` | Content-write quota | Wait `retry_after_seconds`; do not tight-loop the same mutate. Tell the human. Pass `site` on every write. |
 | `next_actions` · `required` | Needed for correctness | Do it before telling the human you are done |
 | `next_actions` · `recommended` | Normal next step | Do it, or say why you skipped |
 | `next_actions` · `optional` | Judgment | Your call |
@@ -67,6 +68,8 @@ A gate is the server asking for a decision. Passing a `confirm_*` flag is you an
 
 Do not make up anything the site will publish or rely on: keyword volume/difficulty, rankings, prices, dates, product facts, testimonials, CRM tags, conversion events, image URLs. Use the MCP (catalogs in `explain_site`, `get_or_refresh_seo_research`, `list_media`, `get_product`, `list_variables`), a source the human gave you, or ask. No reliable source → leave it out and say so.
 
+**Incomplete Marketplace / local install:** if `bootstrap_agent` / `get_current_user` report setup `incomplete` with `missing[]`, ask the human. Keep `localhost` or the Droplet IP — never invent a public domain. Call `apply_site_setup`; content mutates stay blocked until mandatory fields are done. Mature / sealed installs (admin + existing `sites.yml` host) are already complete — do not call `apply_site_setup` or invent a domain there.
+
 1. **Site facts** (prices, hire rates, ratings, phones, company facts): `list_variables` is the site's fact database. List before writing a number, paste its token (values differ by region), and when reviewing judge stats against it — the catalog wins; a stale fact is a `kind: "notes"` handoff, never a literal.
 
 ## 5. Talking to the human
@@ -91,6 +94,11 @@ When a warning changes the picture, say it plainly: "saved as a draft — not li
 ### 5c. Reports: why + highlights
 
 Writes and issue `complete`: `why` (goal in plain English) + `highlights` for big changes (links added, sections changed). Claim / note / summarize: `report` (min 80). Plain values, no JSON/YAML dumps, no "automated MCP" filler. One `agent_session` `summarize` at the end.
+
+Every proposal you mention in a report to staff carries an emoji: ⬆️ when it creates a new entry, ✏️ when it updates an existing entry.
+
+> ⬆️ [How to build an MCP server in Python](https://{{SITE_DOMAIN}}/en/how-to/how-to-build-an-mcp-server-in-python?force_variant=draft) — accepted, waiting for apply
+> ✏️ [Miami Tech Works — How to apply](https://{{SITE_DOMAIN}}/en/scholarship/miami-tech-works?force_variant=draft#how-to-apply) — applied
 
 ### 5d. Do not leave work in chat
 

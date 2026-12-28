@@ -22,6 +22,7 @@ import { LumaEventsSyncJob } from "./definitions/luma-events-sync";
 import { HtmlContentTypeRebuildJob } from "./definitions/html-content-type-rebuild";
 import { LocalDatabaseRefreshJob } from "./definitions/local-database-refresh";
 import { VectorIndexSyncJob } from "./definitions/vector-index-sync";
+import { ProposalSearchBackfillJob } from "./definitions/proposal-search-backfill";
 import { EvidenceArchiveJob } from "./definitions/evidence-archive";
 import { EvidenceArchiveSweepJob } from "./definitions/evidence-archive-sweep";
 import { PublicUrlChangesScanJob } from "./definitions/public-url-changes-scan";
@@ -54,6 +55,7 @@ export function registerAllJobs(): void {
   registerJobClass("html_content_type_rebuild", HtmlContentTypeRebuildJob);
   registerJobClass("local_database_refresh", LocalDatabaseRefreshJob);
   registerJobClass("vector_index_sync", VectorIndexSyncJob);
+  registerJobClass("proposal_search_backfill", ProposalSearchBackfillJob);
   registerJobClass("evidence_archive", EvidenceArchiveJob);
   registerJobClass("evidence_archive_sweep", EvidenceArchiveSweepJob);
   registerJobClass("public_url_changes_scan", PublicUrlChangesScanJob);

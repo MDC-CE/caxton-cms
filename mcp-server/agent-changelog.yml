@@ -5,6 +5,220 @@
 window_days: 6
 
 entries:
+  - date: "2026-12-20"
+    summary: "Semantic search moved from Qdrant to embedded LanceDB"
+    agent_impact:
+      - "Vectors live in an embedded LanceDB store at .cache/lancedb under the project root (LANCEDB_PATH overrides). No Qdrant service, port 6333, QDRANT_URL, or Docker. Same embedding model (all-MiniLM-L6-v2, 384-d cosine) and table names (<contentFolder>__<dbName>, cms_proposals_<site>)."
+      - "First boot after the switch re-embeds every vector-enabled database and the similar-proposals index in the worker (new job proposal_search_backfill). Until each finishes, search returns semantic:false with fallback_reason semantic_index_empty (keyword matching) — expected, not a bug."
+      - "reindex_database adds warning semantic_search_off when the store failed to load on the server (job will fail; keyword search still works; staff fix in Settings → AI → Vector DB; not fixable via MCP). Rebuild-from-scratch copy now points at Settings → AI → Vector DB."
+      - "Non-effects: no tool args, names, or response fields removed; legacy bare-name collections no longer exist; vectors are never uploaded to GCS; hybrid/full-text search is not part of this change."
+      - "Stress: skip — no MCP tool runs semantic search (it is HTTP/section-only); reindex_database is mutate-only; explain_site semantic_search payload is about the same size."
+    tools_changed: false
+    paths:
+      - mcp-server/explain/semantic_search.md
+      - mcp-server/explain/overview.md
+      - mcp-server/tools/explain.ts
+      - mcp-server/tools/databases.ts
+      - server/vector-search.ts
+  - date: "2026-12-17"
+    summary: "Staff reports tag each proposal ⬆️ new entry / ✏️ update"
+    agent_impact:
+      - "Every proposal mentioned in a report to staff carries an emoji: ⬆️ when it creates a new entry, ✏️ when it updates an existing entry (conventions §5c)."
+      - "Orchestrator skills apply the same rule: orchestrator-core v1.2 (report shape) and daily-content-agent-report v1.0 (draft, in place; document and chat line)."
+    tools_changed: false
+    paths:
+      - mcp-server/agent-conventions.md
+      - mcp-server/lib/mcp-playbook.ts
+      - agent-skills/orchestrator/orchestrator-core/v1.2/SKILL.md
+      - agent-skills/orchestrator/daily-content-agent-report/v1.0/SKILL.md
+  - date: "2026-12-16"
+    summary: "Internal-link gate blocks redirects and cross-locale links on live save/publish"
+    agent_impact:
+      - "After migration 005_fix_broken_internal_links on the site, live saves/publish fail for links that 301 or point at another language — use the final same-language URL. Codes: internal_link_redirects, internal_link_cross_locale (same MCP envelope as broken_internal_links)."
+      - "Draft saves still only warn. Locale homes (/ /en /es) stay allowed. Live slug rename always requires create_redirect; public slugs containing draft are rejected."
+      - "Stress: skip (mutate-only gates; harness is read-only)."
+    tools_changed: false
+    paths:
+      - server/internal-link-gate.ts
+      - shared/internalLinkGate.ts
+      - mcp-server/lib/internal-links-mcp.ts
+      - server/locale-url-slug.ts
+  - date: "2026-12-16"
+    summary: "Article markdown ```youtube click-to-play facade"
+    agent_impact:
+      - "In article.content / blog entry.content, embed YouTube with a ```youtube fence (id or watch URL). Optional poster=https://…; default thumb is hqdefault. iframe mounts only on click — no autoplay."
+      - "Non-effects: bare YouTube links stay links; do not use raw <iframe>/<video> for new embeds (legacy YouTube iframes still upgrade at render); invalid fences stay as code; no content migration of old iframes."
+      - "Stress: skip (explain/schema only; no new MCP tool)."
+    tools_changed: false
+    paths:
+      - mcp-server/explain/sections.md
+      - mcp-server/explain/shared-layout.md
+      - shared/component-registry/article/v1.0/schema.yml
+      - shared/article-youtube.ts
+      - server/markdown-enhance.ts
+  - date: "2026-12-16"
+    summary: "Mature installs no longer false-block MCP mutates on host_key"
+    agent_impact:
+      - "setup incomplete missing host_key only applies to Marketplace / unsealed first-boot. Sealed or non-Marketplace installs with admin + sites.yml host are complete — content mutates work without apply_site_setup."
+      - "If bootstrap still reports incomplete, ask the human; never invent a public domain. Do not retry apply_site_setup on mature production."
+      - "Stress: skip (setup gate / status only; harness is read-only)."
+    tools_changed: false
+    paths:
+      - server/setup-status.ts
+      - mcp-server/agent-conventions.md
+      - mcp-server/lib/mcp-playbook.ts
+  - date: "2026-12-14"
+    summary: "Remove LeadForm plan-ready poll after grant_free_plan (LearnPack refreshes consumables)"
+    agent_impact:
+      - "grant_free_plan still POSTs /api/auth/grant-free-plan (checking → pay) then redirects; no more GET /api/auth/plan-ready wait."
+      - "Stress: skip (mutate auth path; harness is read-only)."
+    tools_changed: false
+    paths:
+      - mcp-server/explain/lead-forms.md
+      - server/grant-free-plan.ts
+      - server/routes/auth.ts
+      - client/src/components/lead_form/variants/LeadFormDefault.tsx
+  - date: "2026-12-14"
+    summary: "LeadForm grant_free_plan — post-auth free bag checkout (checking → pay)"
+    agent_impact:
+      - "Form flag grant_free_plan: true (opt-in) calls POST /api/auth/grant-free-plan after signup or existing consumer token; needs hidden fields.plan free slug. Soft-fails; CRM webhook unchanged."
+      - "is_signup + plan alone still only creates the account / invite↔plan — does not grant Subscription or consumables. Use grant_free_plan on interactive-exercise; leave workshops off unless asked."
+      - "Stress: skip (mutate auth path; harness is read-only)."
+    tools_changed: false
+    paths:
+      - mcp-server/explain/lead-forms.md
+      - server/grant-free-plan.ts
+      - server/routes/auth.ts
+      - client/src/components/lead_form/variants/LeadFormDefault.tsx
+      - shared/component-registry/_common/schema.ts
+  - date: "2026-12-14"
+    summary: "update_fields locale writes no longer false-fail as No operations applied"
+    agent_impact:
+      - "Locale-only update_fields (visibility, section/body copy, meta.*, seo.*) again report success after a successful write — a Nov 12 regression dropped the locale results.push and always returned fail No operations applied even when the API wrote."
+      - "Empty-route fail now includes code no_operations_applied with a short why (no locale/common/funnel/slug ops left after routing)."
+      - "Stress: skip (envelope / success accounting only; no new I/O)."
+    tools_changed: false
+    paths:
+      - mcp-server/tools/pages.ts
+  - date: "2026-12-11"
+    summary: "WordPress-style site setup checklist (UI / CLI / MCP)"
+    agent_impact:
+      - "bootstrap_agent and get_current_user return setup { incomplete, missing[] }. If incomplete, ask the human for site name + host (localhost/IP OK); never invent a public domain."
+      - "Content mutates are blocked with action_required site_setup_incomplete until mandatory fields are done; call apply_site_setup after the human answers (admin still via UI if missing)."
+      - "apply_site_setup is allowed while incomplete; other YAML/content mutates are not."
+    tools_changed: true
+    paths:
+      - server/setup-status.ts
+      - mcp-server/tools/setup.ts
+      - mcp-server/lib/setup-gate.ts
+      - mcp-server/tools/explain.ts
+      - mcp-server/tools/user.ts
+  - date: "2026-12-08"
+    summary: "First article on shared template: article_layout_mode normal|split"
+    agent_impact:
+      - "add_section on shared template with zero articles requires article_layout_mode normal|split; omit → action_required article_layout_mode_required."
+      - "split runs the recipe (fields content_continued / call_to_action / cta_secondary + template article→primary CTA→continued→secondary). Does not bulk-rewrite entry bodies; detached unaffected."
+      - "propose_change / revise_entries cannot silently introduce the first template article without mode; split must use add_section (article_layout_mode_use_add_section). Template apply still needs confirm_affected_entries."
+      - "explain_site shared-layout + component-behaviors cover primary/secondary promotion CTAs and soft-read of legacy form CTAs."
+      - "Stress: skip (rare mutate / gate only)."
+    tools_changed: true
+    paths:
+      - mcp-server/tools/pages.ts
+      - mcp-server/tools/proposals.ts
+      - mcp-server/lib/article-layout-mode-gate.ts
+      - mcp-server/explain/shared-layout.md
+      - mcp-server/explain/component-behaviors.md
+      - server/split-reading-layout-recipe.ts
+  - date: "2026-12-08"
+    summary: "Staff label rename: Backup open work to cloud (was Survive redeploys)"
+    agent_impact:
+      - "Cloud Sync / docs / restore_proposal_history description now say Backup open work to cloud — same opt-in GCS durability for open proposals, lead recovery, sessions, MCP login."
+      - "Benefit framing: survives a new VPS / wiped disk / ephemeral host; not required for a normal code update that keeps the data disk. Internal config key surviveRedeploys unchanged."
+      - "Stress: skip (copy-only)."
+    tools_changed: false
+    paths:
+      - shared/durability-limitations.ts
+      - client/src/lib/cloudSyncPlanes.ts
+      - mcp-server/tools/proposals.ts
+      - docs/runbooks/survive-redeploys.md
+  - date: "2026-12-07"
+    summary: "Survive redeploys — restore_proposal_history for older closed proposals"
+    agent_impact:
+      - "New tool restore_proposal_history loads one YYYY-MM archive; requires confirm_restore_proposal_history: true; restored rows are browse-only."
+      - "Survive redeploys is opt-in in Cloud Sync; when off, open proposals / MCP OAuth / sessions / lead recovery do not sync to GCS."
+      - "Stress: skip (confirm-gated restore)."
+    tools_changed: true
+    paths:
+      - mcp-server/tools/proposals.ts
+      - server/durability/
+      - docs/runbooks/survive-redeploys.md
+  - date: "2026-12-05"
+    summary: "Friendly draft-gone codes when saving a published/discarded variant"
+    agent_impact:
+      - "Saving a missing draft/variant returns code draft_already_live (locale is live) or draft_missing (not live) with a plain message — not a raw file path. Nothing was written."
+      - "update_fields / edit-sections MCP fails include warnings + next_actions: read live without variant (or list_variants); do not retry the same variant."
+      - "Stress: skip (mutate fail path only)."
+    tools_changed: false
+    paths:
+      - shared/missing-variant.ts
+      - server/versioning/missing-variant.ts
+      - server/content-editor.ts
+      - server/field-write-router.ts
+      - server/field-overrides.ts
+      - mcp-server/tools/pages.ts
+  - date: "2026-12-05"
+    summary: "Staff UI Ask reviewer emits proposal_review_requested"
+    agent_impact:
+      - "New Event Webhook type proposal_review_requested (staff UI Ask reviewer only — not update_proposal). Subscribe the reviewer bot the same way as proposal_created / proposal_revised."
+      - "Payload: attention (incl. blocked), open_blocker_count, kind, optional blocker_id when staff asks from an open blocker. Wake may mean re-check open feedback, not only first-pass review."
+      - "Stress: N/A (no MCP tool change)."
+    tools_changed: false
+    paths:
+      - server/content-proposals/service.ts
+      - server/events/event-webhooks.ts
+      - server/events/types.ts
+      - mcp-server/explain/proposals.md
+      - client/src/pages/ProposalsPage.tsx
+  - date: "2026-12-05"
+    summary: "staff_intervenors on capability denies and detach handoffs"
+    agent_impact:
+      - "forbidden / denyResponse may include staff_intervenors (roles + holder_count + ask_line only — no person names). Prefer ask_line over inventing who to ask."
+      - "Detach / attached-structure fails (attached_draft_structure, attached_sections_refused, detached_not_supported) may include staff_intervenors with holders (names_allowed) for content_edit_structure. Use those names in staff_summary / human asks when present; empty holder_count → ask a user admin to assign the listed roles."
+      - "Stress: skip (fail-payload enrichment only). No new tools."
+    tools_changed: false
+    paths:
+      - server/user-store.ts
+      - server/staff-intervenors.ts
+      - mcp-server/lib/auth.ts
+      - mcp-server/tools/proposals.ts
+      - mcp-server/explain/shared-layout.md
+      - mcp-server/explain/proposals.md
+  - date: "2026-12-03"
+    summary: "get_runtime_issues: fix MCP timeouts on large 404 logs"
+    agent_impact:
+      - "get_runtime_issues no longer hangs on ~1k+ matching 404s when limit is small (e.g. 5). Window counting uses a fast UTC path and shared day sets; cmsReferrerCount is attached only to returned rows."
+      - "Semantics unchanged: total_matching is still the full filtered count; path/source/window filters behave the same. Prefer limit=5–25 for briefs; reconnect MCP if a connector cached a failed tool."
+      - "Stress: covered by get_runtime_issues_404 (no harness change)."
+    tools_changed: false
+    paths:
+      - mcp-server/tools/runtime-issues.ts
+      - mcp-server/lib/runtime-issues-mcp.ts
+      - shared/runtime-issues.ts
+      - shared/runtime-issues-list-filters.ts
+      - server/link-index.ts
+  - date: "2026-12-01"
+    summary: "MCP content-write quota (author + site) with Error Log visibility"
+    agent_impact:
+      - "Successful content mutates burn a shared MCP content-write budget (author hour/day + site hour). Over budget → success:false code rate_limited with retry_after_seconds; do not tight-loop. Pass site on every write."
+      - "Proposal claim/release/blockers do not burn quota; revise_entries/apply/attach_variant/revert and edits proposals do. Bulk tools charge by succeeded rows. Stewards see a coalesced Error Log warn (module mcp-content-write-quota)."
+      - "CONVENTIONS_VERSION 44 — re-bootstrap_agent for skill.content. Stress: skip (mutate path)."
+    tools_changed: false
+    paths:
+      - server/rate-limit/policies.ts
+      - server/rate-limit/mcp-content-write-quota.ts
+      - mcp-server/lib/tool-catalog.ts
+      - mcp-server/lib/content-write-quota.ts
+      - mcp-server/agent-conventions.md
   - date: "2026-12-10"
     summary: "Production anonymous MCP clients are propose-only; dangerous HTML rejected on write"
     agent_impact:

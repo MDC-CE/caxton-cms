@@ -16,8 +16,13 @@ import {
   waitForContentWritesInFlight,
 } from "../content-write-pause";
 import { child } from "../logger";
+import { acceptsDeployHookToken } from "../deploy-hook-auth";
 import { contentIndex, type ContentIndex } from "../content-index";
 import { resolveEntryRefAcrossTypes } from "../entry-ref";
+import {
+  checkMcpContentWriteQuota,
+  consumeMcpContentWriteQuota,
+} from "../rate-limit/mcp-content-write-quota.js";
 
 const log = child({ module: "routes/internal-content" });
 const MAX_PAUSE_SECONDS = 600;
@@ -38,21 +43,19 @@ function bearer(req: Request): string {
   return header.startsWith("Bearer ") ? header.slice(7).trim() : "";
 }
 
-/** Loopback + Bearer SESSION_SECRET (deploy script). */
+/** Loopback + the dedicated deploy token or SESSION_SECRET fallback (deploy script). */
 export function isDeployHookRequest(req: Request): boolean {
-  const secret = process.env.SESSION_SECRET || "";
-  return isLoopback(req) && !!secret && bearer(req) === secret;
+  return isLoopback(req) && acceptsDeployHookToken(bearer(req));
 }
 
-/** Loopback + SESSION_SECRET or the MCP server secret (read-only pause state). */
+/** Loopback + a deploy/MCP token (read-only pause state). */
 function isPauseReadRequest(req: Request): boolean {
   if (!isLoopback(req)) return false;
   const token = bearer(req);
   if (!token) return false;
-  const secrets = [process.env.SESSION_SECRET, process.env.MCP_SERVER_SECRET || process.env.MCP_API_KEY].filter(
-    (s): s is string => !!s,
-  );
-  return secrets.includes(token);
+  if (acceptsDeployHookToken(token)) return true;
+  const mcp = process.env.MCP_SERVER_SECRET || process.env.MCP_API_KEY || "";
+  return !!mcp && token === mcp;
 }
 
 let flushRunning = false;
@@ -150,6 +153,51 @@ export function registerInternalContentRoutes(app: Express): void {
         retry_after_seconds: pauseRemainingSeconds(),
         in_flight: contentWritesInFlight(),
       });
+    },
+  );
+
+  api.post(
+    app,
+    "/api/internal/mcp/content-write-quota",
+    { rate: "exempt", reason: "loopback MCP content-write quota check/consume" },
+    async (req: Request, res: Response) => {
+      if (!isPauseReadRequest(req)) {
+        res.status(403).json({ ok: false, error: "loopback only" });
+        return;
+      }
+      const action = req.body?.action === "consume" ? "consume" : req.body?.action === "check" ? "check" : null;
+      if (!action) {
+        res.status(400).json({ ok: false, error: "action must be check or consume" });
+        return;
+      }
+      const unitsRaw = Number(req.body?.units);
+      const units = Number.isFinite(unitsRaw) ? Math.max(0, Math.floor(unitsRaw)) : 0;
+      const site =
+        (typeof req.body?.site === "string" && req.body.site.trim()) ||
+        (typeof req.headers["x-mcp-site"] === "string" && req.headers["x-mcp-site"].trim()) ||
+        "";
+      if (!site) {
+        res.status(400).json({ ok: false, error: "site is required" });
+        return;
+      }
+      const authorHeader = req.headers["x-mcp-author"];
+      const author =
+        typeof authorHeader === "string" && authorHeader.trim() ? authorHeader.trim() : "mcp";
+      const tool = typeof req.body?.tool === "string" ? req.body.tool.trim() : undefined;
+
+      if (action === "check") {
+        const checkUnits = Math.max(1, units || 1);
+        const result = checkMcpContentWriteQuota({ author, site, units: checkUnits, tool });
+        if (!result.ok) {
+          res.json(result);
+          return;
+        }
+        res.json({ ok: true });
+        return;
+      }
+
+      consumeMcpContentWriteQuota({ author, site, units: Math.max(0, units) });
+      res.json({ ok: true });
     },
   );
 }

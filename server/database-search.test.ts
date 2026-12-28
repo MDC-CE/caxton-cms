@@ -25,17 +25,17 @@ import {
   isAvailable,
   collectionExists,
 } from "./vector-search";
-import { makeFakeEmbedder, makeFakeQdrant } from "./test-helpers/fake-qdrant";
+import { useTempVectorStore } from "./test-helpers/vector-store";
 import type { DatabaseManager } from "./database";
 
 vi.mock("./vector-search", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./vector-search")>();
   return {
     ...actual,
-    // Default: real search (collection-choice tests use fake Qdrant). Suites that need a
-    // canned response call vi.mocked(search).mockResolvedValue(...).
+    // Default: real search and availability (collection-choice tests use a temp LanceDB
+    // store). Suites that need a canned response call vi.mocked(...).mockResolvedValue(...).
     search: vi.fn((...args: Parameters<typeof actual.search>) => actual.search(...args)),
-    isAvailable: vi.fn(async () => true),
+    isAvailable: vi.fn((...args: Parameters<typeof actual.isAvailable>) => actual.isAvailable(...args)),
     searchChunks: vi.fn(async () => []),
     collectionExists: vi.fn((...args: Parameters<typeof actual.collectionExists>) =>
       actual.collectionExists(...args),
@@ -127,7 +127,7 @@ describe("searchDatabaseItems collection choice", () => {
     { locale: "en", excerpt: "mentors are great" },
   ];
   let contentRoot: string;
-  let qdrant: ReturnType<typeof makeFakeQdrant>;
+  let store: ReturnType<typeof useTempVectorStore>;
   let queueVectorIndex: ReturnType<typeof vi.fn>;
   let db: DatabaseManager;
 
@@ -135,8 +135,7 @@ describe("searchDatabaseItems collection choice", () => {
     clearDatabaseSearchMemoryCacheForTests();
     contentRoot = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "db-search-")), "site_test");
     fs.mkdirSync(contentRoot, { recursive: true });
-    qdrant = makeFakeQdrant();
-    __setVectorSearchTestDoubles({ client: qdrant, embedder: makeFakeEmbedder().embedder });
+    store = useTempVectorStore();
     queueVectorIndex = vi.fn(async () => ({ queued: true }));
     db = {
       get: () => ({ name: "T", source: { type: "local" }, vector_search: { enabled: true, fields } }),
@@ -147,28 +146,34 @@ describe("searchDatabaseItems collection choice", () => {
   });
 
   afterEach(() => {
-    __setVectorSearchTestDoubles(null);
+    store.cleanup();
   });
 
-  it("uses the ready site-scoped collection and maps hits by key", async () => {
+  it("uses the ready site-scoped table and maps hits by key, closest first", async () => {
     await syncIndex("site_test__testimonials", items, fields);
     setJobState("testimonials", "index", { status: "done", ready: true, collection: "site_test__testimonials" }, contentRoot);
-    const res = await searchDatabaseItems("testimonials", "career", { db, contentFolder: "site_test" });
+    const res = await searchDatabaseItems("testimonials", "career support", { db, contentFolder: "site_test" });
     expect(res.semantic).toBe(true);
-    expect(res.items).toHaveLength(2);
+    expect(res.items).toEqual([items[0], items[1]]);
     expect(queueVectorIndex).not.toHaveBeenCalled();
-    expect(qdrant.search).toHaveBeenCalledWith("site_test__testimonials", expect.anything());
   });
 
-  it("falls back to the legacy collection while the site-scoped one is not ready", async () => {
-    qdrant.cols.set(
-      "testimonials",
-      new Map([["1", { id: 1, payload: { slug: "1", _idx: 1, locale: "en" } }]]),
-    );
+  it("uses keyword matching and queues a sync while a built table is not marked ready", async () => {
+    await syncIndex("site_test__testimonials", items, fields);
     const res = await searchDatabaseItems("testimonials", "mentors", { db, contentFolder: "site_test" });
-    expect(res.semantic).toBe(true);
+    expect(res.semantic).toBe(false);
     expect(res.items).toEqual([items[1]]);
     expect(queueVectorIndex).toHaveBeenCalledWith("testimonials", "missing_collection");
+  });
+
+  it("falls back to keywords without queueing when the vector store failed to load", async () => {
+    __setVectorSearchTestDoubles({ unavailable: "module_load" });
+    setJobState("testimonials", "index", { status: "done", ready: true, collection: "site_test__testimonials" }, contentRoot);
+    const res = await searchDatabaseItems("testimonials", "mentors", { db, contentFolder: "site_test" });
+    expect(res.semantic).toBe(false);
+    expect(res.fallback_reason).toBe("vector_store_unavailable");
+    expect(res.items).toEqual([items[1]]);
+    expect(queueVectorIndex).not.toHaveBeenCalled();
   });
 
   it("uses keyword matching and queues a sync when no collection is usable", async () => {
